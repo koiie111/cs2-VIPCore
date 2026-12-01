@@ -1,0 +1,25 @@
+name: DefuseKit checks
+
+on:
+  pull_request:
+    paths:
+      - 'VIPCore/modules/VIP_DefuseKit/**'
+      - 'VIPCore/tests/VIP_DefuseKit.RuntimeTests/**'
+      - 'VIPCore/VipCoreApi/**'
+      - 'VIPCore/VipCoreApi.dll'
+      - 'VIPCore/VIPCore/**'
+      - '.github/workflows/defuse-kit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build VIPCore/modules/VIP_DefuseKit -c Release -warnaserror
+      - run: dotnet run --project VIPCore/tests/VIP_DefuseKit.RuntimeTests -c Release -p:TreatWarningsAsErrors=true

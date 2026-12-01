@@ -42,6 +42,16 @@ internal static class FeatureReloadTests
         Require(core.Users[1].FeatureState["PlayerTrail"] == FeatureState.Enabled, "Live registration for online VIP");
         Require(core.Users[2].FeatureState["PlayerTrail"] == FeatureState.NoAccess, "Unconfigured group has no access");
         var configured = Values(core);
+        var groups = core.Config;
+        core.Config = new Config { Groups = new() };
+        Require(api.GetAllRegisteredFeatures().Single() is ("PlayerTrail", ""),
+            "A registered key remains visible without VIP groups");
+        core.Config.Groups["Other"] = new VipGroup();
+        Require(api.GetAllRegisteredFeatures().Single().feature == "PlayerTrail",
+            "A registered key remains visible after removal from all groups");
+        core.Config = groups;
+        Require(api.GetAllRegisteredFeatures().Select(f => f.value.ToString()).SequenceEqual(configured),
+            "Configured values keep their original order and multiplicity");
         api.UnRegisterFeature(previous);
 
         Require(!core.Features.ContainsKey("PlayerTrail"), "Unload removes the menu handler");

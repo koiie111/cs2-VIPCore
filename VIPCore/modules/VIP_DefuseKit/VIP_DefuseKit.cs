@@ -1,9 +1,11 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
 using VipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIPCore;
 
@@ -13,6 +15,7 @@ public class VIP_DefuseKit : BasePlugin
     private readonly PluginCapability<IVipCoreApi> _capability = new("vipcore:core");
     private IVipCoreApi? _api;
     private DefuseKit? _feature;
+    private Timer? _providerRetry;
     private bool _stopped;
 
     public override string ModuleAuthor => "T3Marius";
@@ -40,10 +43,15 @@ public class VIP_DefuseKit : BasePlugin
             catch (KeyNotFoundException)
             {
                 // CounterStrikeSharp 1.0.376 throws when the capability has no provider yet.
+            }
+
+            if (_api is null)
+            {
+                _providerRetry ??= AddTimer(5f, Initialize, TimerFlags.REPEAT);
                 return;
             }
 
-            if (_api is null) return;
+            StopProviderRetry();
             _api.OnCoreReady += RegisterFeature;
         }
 
@@ -76,9 +84,18 @@ public class VIP_DefuseKit : BasePlugin
 
     private void OnMapEnd() => _feature?.ClearMap();
 
+    private void StopProviderRetry()
+    {
+        if (_providerRetry is null) return;
+        _providerRetry.Kill();
+        Timers.Remove(_providerRetry);
+        _providerRetry = null;
+    }
+
     public override void Unload(bool hotReload)
     {
         _stopped = true;
+        StopProviderRetry();
         if (_api is not { } api) return;
 
         _api = null;

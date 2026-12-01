@@ -12,18 +12,26 @@ var core = (TestCore)(object)api;
 
 var stopped = new VIP_DefuseKit();
 stopped.Load(true);
+stopped.OnAllPluginsLoaded(true);
+var stoppedRetry = stopped.Timers.Single();
 stopped.Unload(true);
 PluginCapability<IVipCoreApi>.Provider = api;
 Server.Pending!();
+Check(!stoppedRetry.Active && stopped.Timers.Count == 0, "no retry after unload");
 Check(core.Spawn is null && core.Ready is null, "unloaded before initialization");
 
 PluginCapability<IVipCoreApi>.Provider = null;
 var plugin = new VIP_DefuseKit();
 plugin.Load(false);
 plugin.OnAllPluginsLoaded(false);
+Server.Pending!();
+var retry = plugin.Timers.Single();
+retry.Fire();
+Check(plugin.Timers.Count == 1, "one retry while provider is missing");
 PluginCapability<IVipCoreApi>.Provider = api;
 core.FailRegistration = true;
-Server.Pending!();
+retry.Fire();
+Check(!retry.Active && plugin.Timers.Count == 0, "stop retry once provider is found");
 Check(core.Spawn is null && core.Registered is null, "partial registration rolled back");
 core.FailRegistration = false;
 core.Ready!();

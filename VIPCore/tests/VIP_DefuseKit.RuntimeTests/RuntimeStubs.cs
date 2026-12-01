@@ -32,6 +32,13 @@ namespace CounterStrikeSharp.API.Core
         public virtual string ModuleAuthor => "";
         public ILogger Logger => NullLogger.Instance;
         public Delegate? MapEnd;
+        public List<Modules.Timers.Timer> Timers { get; } = new();
+        public Modules.Timers.Timer AddTimer(float interval, Action callback, Modules.Timers.TimerFlags flags)
+        {
+            var timer = new Modules.Timers.Timer(callback);
+            Timers.Add(timer);
+            return timer;
+        }
         public void RegisterListener<T>(T listener) where T : Delegate => MapEnd = listener;
         public virtual void Load(bool hotReload) { }
         public virtual void OnAllPluginsLoaded(bool hotReload) { }
@@ -84,6 +91,17 @@ namespace CounterStrikeSharp.API.Core
         public nint Handle => handle;
         public static bool Granted;
         public ref bool HasDefuser => ref Granted;
+    }
+}
+
+namespace CounterStrikeSharp.API.Modules.Timers
+{
+    public enum TimerFlags { REPEAT }
+    public sealed class Timer(Action callback)
+    {
+        public bool Active { get; private set; } = true;
+        public void Kill() => Active = false;
+        public void Fire() { if (Active) callback(); }
     }
 }
 
