@@ -11,10 +11,11 @@ public class VipAntiFlash : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] Anti Flash";
-    public override string ModuleVersion => "v1.0.4";
+    public override string ModuleVersion => "v1.0.5";
    
     private IVipCoreApi? _api;
     private AntiFlash? _antiFlash;
+    private bool _unloaded;
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
 
     public override void Load(bool hotReload) => Server.NextWorldUpdate(Initialize);
@@ -23,7 +24,7 @@ public class VipAntiFlash : BasePlugin
 
     private void Initialize()
     {
-        if (_antiFlash != null) return;
+        if (_unloaded || _antiFlash != null) return;
         _api = PluginCapability.Get();
         if (_api == null) return;
         _api.OnCoreReady += RegisterFeature;
@@ -33,7 +34,7 @@ public class VipAntiFlash : BasePlugin
 
     private void RegisterFeature()
     {
-        if (_api == null || _antiFlash != null) return;
+        if (_unloaded || _api == null || _antiFlash != null) return;
         _antiFlash = new AntiFlash(this, _api);
         _api.RegisterFeature(_antiFlash);
         Logger.LogInformation("Antiflash registered; configured values: {Values}",
@@ -44,6 +45,7 @@ public class VipAntiFlash : BasePlugin
 
     public override void Unload(bool hotReload)
     {
+        _unloaded = true;
         if (_api == null) return;
         _api.OnCoreReady -= RegisterFeature;
         if (_antiFlash == null) return;
@@ -59,41 +61,43 @@ public class AntiFlash : VipFeatureBase
 
     public AntiFlash(VipAntiFlash vipAntiFlash, IVipCoreApi api) : base(api)
     {
-        vipAntiFlash.RegisterEventHandler<EventPlayerBlind>((@event, info) =>
-        {
-            var player = @event.Userid;
-            if (player == null || !player.IsValid) return HookResult.Continue;
+        // AntiFlash only reacts to player_blind. VipFeatureBase subscribes to these even without overrides.
+        api.OnPlayerSpawn -= OnPlayerSpawn;
+        api.PlayerLoaded -= OnPlayerLoaded;
+        api.PlayerRemoved -= OnPlayerRemoved;
 
-            if (!IsClientVip(player) || !PlayerHasFeature(player) || GetPlayerFeatureState(player) is not FeatureState.Enabled) return HookResult.Continue;
+        vipAntiFlash.RegisterEventHandler<EventPlayerBlind>(OnPlayerBlind, HookMode.Post);
+    }
 
-            var featureValue = GetFeatureValue<int>(player);
-            var attacker = @event.Attacker;
-            var playerPawn = player.PlayerPawn.Value;
+    private HookResult OnPlayerBlind(EventPlayerBlind @event, GameEventInfo info)
+    {
+        var player = @event.Userid;
+        if (player is null || !player.IsValid) return HookResult.Continue;
 
-            if (playerPawn == null || playerPawn.LifeState is not (byte)LifeState_t.LIFE_ALIVE) return HookResult.Continue;
-
-            var sameTeam = attacker != null && attacker.Team == player.Team;
-
-            switch (featureValue)
-            {
-                case 1:
-                    if (sameTeam && player != attacker)
-                        playerPawn.FlashDuration = 0.0f;
-                    break;
-                case 2:
-                    if (player == attacker)
-                        playerPawn.FlashDuration = 0.0f;
-                    break;
-                case 3:
-                    if (sameTeam || player == attacker)
-                        playerPawn.FlashDuration = 0.0f;
-                    break;
-                default:
-                    playerPawn.FlashDuration = 0.0f;
-                    break;
-            }
-
+        if (!IsClientVip(player) || !PlayerHasFeature(player) ||
+            GetPlayerFeatureState(player) is not FeatureState.Enabled)
             return HookResult.Continue;
-        });
+
+        var mode = GetFeatureValue<int>(player);
+        if (mode is >= 1 and <= 3)
+        {
+            var attacker = @event.Attacker;
+            if (attacker is null || !attacker.IsValid) return HookResult.Continue;
+
+            var self = player == attacker;
+            var protects = mode switch
+            {
+                1 => !self && attacker.Team == player.Team,
+                2 => self,
+                _ => self || attacker.Team == player.Team
+            };
+            if (!protects) return HookResult.Continue;
+        }
+
+        var pawn = player.PlayerPawn.Value;
+        if (pawn is { IsValid: true, LifeState: (byte)LifeState_t.LIFE_ALIVE })
+            pawn.FlashDuration = 0.0f;
+
+        return HookResult.Continue;
     }
 }
