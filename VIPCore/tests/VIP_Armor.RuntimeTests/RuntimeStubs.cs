@@ -92,6 +92,8 @@ namespace VipCoreApi
         event Action<CCSPlayerController, string>? PlayerRemoved;
         void RegisterFeature(VipFeatureBase feature, FeatureType type = FeatureType.Toggle);
         void UnRegisterFeature(VipFeatureBase feature);
+        IEnumerable<(string feature, object value)> GetAllRegisteredFeatures();
+        bool IsClientVip(CCSPlayerController player);
         bool PlayerHasFeature(CCSPlayerController player, string feature);
         FeatureState GetPlayerFeatureState(CCSPlayerController player, string feature);
         T GetFeatureValue<T>(CCSPlayerController player, string feature);
@@ -113,6 +115,7 @@ namespace VipCoreApi
         public virtual void OnPlayerSpawn(CCSPlayerController player) { }
         public virtual void OnPlayerLoaded(CCSPlayerController player, string group) { }
         public virtual void OnPlayerRemoved(CCSPlayerController player, string group) { }
+        public bool IsClientVip(CCSPlayerController player) => Api.IsClientVip(player);
         public bool PlayerHasFeature(CCSPlayerController player) => Api.PlayerHasFeature(player, Feature);
         public FeatureState GetPlayerFeatureState(CCSPlayerController player) => Api.GetPlayerFeatureState(player, Feature);
         public T GetFeatureValue<T>(CCSPlayerController player) => Api.GetFeatureValue<T>(player, Feature);
@@ -136,11 +139,20 @@ internal sealed class TestApi : IVipCoreApi
     public VipFeatureBase? Registered { get; private set; }
     public bool FailRegistration { get; set; }
     public bool HasAccess { get; set; } = true;
+    public bool ActiveVip { get; set; } = true;
+    public bool CoreEnabled { get; set; } = true;
     public bool GloballyDisabled { get; set; }
     public FeatureState State { get; set; } = FeatureState.Enabled;
     public int Value { get; set; } = 100;
 
     public void PlayerSpawn(CCSPlayerController player) => OnPlayerSpawn?.Invoke(player);
+
+    public IEnumerable<(string feature, object value)> GetAllRegisteredFeatures()
+    {
+        if (Registered != null) yield return (Registered.Feature, Value);
+    }
+
+    public bool IsClientVip(CCSPlayerController player) => ActiveVip && CoreEnabled;
 
     public void RegisterFeature(VipFeatureBase feature, FeatureType type)
     {

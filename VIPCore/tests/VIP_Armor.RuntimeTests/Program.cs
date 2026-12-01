@@ -9,6 +9,7 @@ var cases = new (string Name, Action Run)[]
     ("Unload removes the spawn callback", Unload),
     ("Three hot reloads and pending dispatch", HotReload),
     ("Duplicate initialization and empty lifecycle events", InitializeOnce),
+    ("A second module instance must leave the registered owner alone", DuplicateModule),
     ("Partial registration and absent provider", InitializationFailure),
     ("No access, global disable, and disabled states", NoGrant),
     ("Nonpositive armor and missing pawn", NoPawn),
@@ -114,11 +115,28 @@ static void InitializationFailure()
     plugin.Unload(false);
 }
 
+static void DuplicateModule()
+{
+    var api = new TestApi();
+    var owner = Load(api);
+    var duplicate = Load(api);
+    var player = NewPlayer();
+    api.PlayerSpawn(player);
+    Check(api.Registrations == 1 && player.PlayerPawn.Pawn!.ArmorWrites == 1,
+        "A second module instance registered or granted armor twice");
+    duplicate.Unload(false);
+    Check(api.Registered != null && api.SpawnSubscribers == 1, "The duplicate removed the active Armor");
+    owner.Unload(false);
+    Check(api.Registered == null && api.SpawnSubscribers == 0, "The owner left a subscription behind");
+}
+
 static void NoGrant()
 {
     foreach (var api in new[]
     {
         new TestApi { HasAccess = false },
+        new TestApi { CoreEnabled = false },
+        new TestApi { ActiveVip = false },
         new TestApi { GloballyDisabled = true },
         new TestApi { State = FeatureState.Disabled },
         new TestApi { State = FeatureState.NoAccess },
@@ -128,7 +146,7 @@ static void NoGrant()
         var pawn = player.PlayerPawn.Pawn!;
         Load(api);
         api.PlayerSpawn(player);
-        var expectedStateReads = api.HasAccess && !api.GloballyDisabled ? 1 : 0;
+        var expectedStateReads = api.CoreEnabled && api.ActiveVip && api.HasAccess && !api.GloballyDisabled ? 1 : 0;
         Check(api.StateReads == expectedStateReads && api.ValueReads == 0, "Rejected spawn did extra VIP lookups");
         Check(player.PlayerPawn.Reads == 0 && pawn.ItemServiceReads == 0, "Rejected spawn touched entity properties");
         Check(pawn.ArmorValue == 125 && pawn.ArmorWrites == 0 && !pawn.Services!.Helmet,

@@ -32,6 +32,9 @@ public class VipArmor : BasePlugin
 
         if (api == null) return;
 
+        // RegisterFeature ignores an occupied key, but the base constructor subscribes immediately.
+        if (api.GetAllRegisteredFeatures().Any(entry => entry.feature == Armor.FeatureName)) return;
+
         var armor = new Armor(api);
         try
         {
@@ -64,7 +67,8 @@ public class VipArmor : BasePlugin
 
 public class Armor : VipFeatureBase
 {
-    public override string Feature => "Armor";
+    internal const string FeatureName = "Armor";
+    public override string Feature => FeatureName;
 
     public Armor(IVipCoreApi api) : base(api)
     {
@@ -74,7 +78,7 @@ public class Armor : VipFeatureBase
 
     public override void OnPlayerSpawn(CCSPlayerController player)
     {
-        if (!PlayerHasFeature(player)) return;
+        if (!IsClientVip(player) || !PlayerHasFeature(player)) return;
         if (GetPlayerFeatureState(player) is not FeatureState.Enabled) return;
 
         var armorValue = GetFeatureValue<int>(player);
