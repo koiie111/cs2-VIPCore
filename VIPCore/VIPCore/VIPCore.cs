@@ -135,7 +135,7 @@ public class VipCore : BasePlugin
 
         AddTimer(Config.Delay, () =>
         {
-            if (player.Connected != PlayerConnectedState.Connected) return;
+            if (!player.IsValid || player.Connected != PlayerConnectedState.Connected) return;
 
             try
             {

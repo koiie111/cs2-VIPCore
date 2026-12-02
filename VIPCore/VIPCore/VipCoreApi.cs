@@ -91,13 +91,20 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
 
     public IEnumerable<(string feature, object value)> GetAllRegisteredFeatures()
     {
+        var configured = new HashSet<string>();
         foreach (var config in _vipCore.Config.Groups)
         {
             foreach (var (key, value) in config.Value.Values)
             {
-                if (_vipCore.Features.ContainsKey(key)) yield return (key, value);
+                if (!_vipCore.Features.ContainsKey(key)) continue;
+                configured.Add(key);
+                yield return (key, value);
             }
         }
+
+        // A config reload can remove every group value while the module still owns the key.
+        foreach (var entry in _vipCore.Features)
+            if (!configured.Contains(entry.Key)) yield return (entry.Key, string.Empty);
     }
 
     public FeatureState GetPlayerFeatureState(CCSPlayerController player, string feature) =>

@@ -61,7 +61,8 @@ public interface IVipCoreApi
     void UnRegisterFeature(VipFeatureBase vipFeatureBase);
 
     /// <summary>
-    ///  Gets all registered functions
+    /// Returns configured group values for registered features. A registered feature
+    /// absent from every group is returned once with an empty string value.
     /// </summary>
     IEnumerable<(string feature, object value)> GetAllRegisteredFeatures();
 
