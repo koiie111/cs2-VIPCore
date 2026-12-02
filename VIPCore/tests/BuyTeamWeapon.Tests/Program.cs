@@ -94,10 +94,12 @@ foreach (var (command, entity, _, price) in catalog)
     NoPurchase(10000, 2, "buy time ended inside buy zone");
     Check(player.Chat.Last() == "Время закупки закончилось.", "buy time ended message");
 
+    Utilities.GameRulesProxy!.IsValid = false;
     Utilities.GameRulesProxy = null;
     NoPurchase(10000, 2, "game rules proxy absent");
     Utilities.GameRulesProxy = new();
     NoPurchase(10000, 2, "game rules absent");
+    Utilities.GameRulesProxy.IsValid = false;
     Utilities.GameRulesProxy = new() { IsValid = false, GameRules = new() };
     NoPurchase(10000, 2, "game rules proxy invalid");
 
@@ -134,6 +136,94 @@ foreach (var (command, entity, _, price) in catalog)
     NoPurchase(10000, 3, "module unloaded");
     Check(api.Subscribers == 0, "API subscriptions removed");
 }
+
+const string ClosedMessage = "Время закупки закончилось.";
+const string FailedMessage = "Оружие не выдано. Деньги не списаны.";
+Utilities.GameRulesProxy = null;
+Utilities.GameRulesSearches = 0;
+var cacheApi = new FakeApi();
+var cachePlugin = new BasePlugin();
+var cacheFeature = new BuyTeamWeapon(cachePlugin, cacheApi, false);
+Check(Utilities.GameRulesSearches == 0, "initialization performs no search");
+var buyers = new[] { new CCSPlayerController(), new CCSPlayerController { Slot = 2 } };
+Utilities.Players = [..buyers];
+
+void BuyMp9(BasePlugin plugin, CCSPlayerController buyer, int searches, string scenario, string? message = null)
+{
+    var balance = buyer.InGameMoneyServices!.Account;
+    var given = buyer.Given;
+    var chatCount = buyer.Chat.Count;
+    Utilities.LastSchema = "";
+    plugin.Commands["css_mp9"](buyer, new());
+
+    Check(Utilities.GameRulesSearches == searches, $"{scenario}: search count");
+    Check(buyer.Given == given + (message is null ? 1 : 0), $"{scenario}: inventory");
+    Check(buyer.InGameMoneyServices.Account == balance - (message is null ? 1250 : 0), $"{scenario}: balance");
+    Check(Utilities.LastSchema == (message is null ? "CCSPlayerController_InGameMoneyServices.m_iAccount" : ""),
+        $"{scenario}: HUD synchronization");
+    Check(message is null ? buyer.Chat.Count == chatCount : buyer.Chat.Count == chatCount + 1 && buyer.Chat.Last() == message,
+        $"{scenario}: purchase message");
+}
+
+cachePlugin.RoundStart(new());
+Check(Utilities.GameRulesSearches == 0, "round start performs no search");
+var first = buyers[0];
+first.IsVip = false;
+BuyMp9(cachePlugin, first, 0, "denied VIP", "vip.NoAccess");
+first.IsVip = true;
+BuyMp9(cachePlugin, first, 0, "spawn pending", "Дождитесь стартовых VIP-бонусов и повторите покупку.");
+foreach (var buyer in buyers)
+{
+    cachePlugin.Spawn(new() { Userid = buyer });
+    cacheApi.Spawn(buyer);
+}
+Server.Drain();
+
+first.PlayerPawn.Value!.InBuyZone = false;
+BuyMp9(cachePlugin, first, 0, "outside zone", "Вы должны находиться в зоне покупки.");
+first.PlayerPawn.Value.InBuyZone = true;
+BuyMp9(cachePlugin, first, 1, "no proxy on first attempt", FailedMessage);
+
+var proxy = new CCSGameRulesProxy();
+Utilities.GameRulesProxy = proxy;
+BuyMp9(cachePlugin, first, 2, "proxy without rules", FailedMessage);
+BuyMp9(cachePlugin, buyers[1], 2, "same proxy still without rules", FailedMessage);
+var liveRules = new CCSGameRules();
+proxy.GameRules = liveRules;
+BuyMp9(cachePlugin, first, 2, "rules initialized");
+BuyMp9(cachePlugin, buyers[1], 2, "different player shares the proxy");
+liveRules.BuyTimeEnded = true;
+first.InGameMoneyServices!.Account = 0;
+BuyMp9(cachePlugin, first, 2, "closed window takes precedence over insufficient funds", ClosedMessage);
+liveRules.BuyTimeEnded = false;
+cachePlugin.RoundStart(new());
+BuyMp9(cachePlugin, buyers[1], 2, "same proxy and rules in next round");
+proxy.GameRules = new() { BuyTimeEnded = true };
+BuyMp9(cachePlugin, buyers[1], 2, "rules replaced at the same proxy", ClosedMessage);
+
+proxy.IsValid = false;
+var replacement = new CCSGameRulesProxy { GameRules = new() };
+Utilities.GameRulesProxy = replacement;
+BuyMp9(cachePlugin, buyers[1], 3, "invalid proxy replaced");
+
+Utilities.GameRulesProxy = new() { GameRules = new() { BuyTimeEnded = true } };
+cachePlugin.MapStart("de_mirage");
+Check(Utilities.GameRulesSearches == 3, "map start performs no search");
+BuyMp9(cachePlugin, buyers[1], 4, "new map resolves its own proxy", ClosedMessage);
+cacheFeature.Stop();
+var stoppedBuyer = buyers[1];
+var oldBalance = stoppedBuyer.InGameMoneyServices!.Account;
+var oldGiven = stoppedBuyer.Given;
+cachePlugin.Commands["css_mp9"](stoppedBuyer, new());
+Check(Utilities.GameRulesSearches == 4 && stoppedBuyer.Given == oldGiven &&
+    stoppedBuyer.InGameMoneyServices.Account == oldBalance, "stopped instance cannot buy");
+
+var reloadPlugin = new BasePlugin();
+var reloadFeature = new BuyTeamWeapon(reloadPlugin, new FakeApi(), true);
+Check(Utilities.GameRulesSearches == 4, "hot reload performs no search");
+Utilities.GameRulesProxy = new() { GameRules = new() };
+BuyMp9(reloadPlugin, stoppedBuyer, 5, "hot reload resolves the current proxy");
+reloadFeature.Stop();
 
 var roundPlugin = new BasePlugin();
 var roundFeature = new BuyTeamWeapon(roundPlugin, new FakeApi(), false);
@@ -183,13 +273,14 @@ namespace CounterStrikeSharp.API.Core {
  public class CCSGameRules {public bool BuyTimeEnded {get;set;}}
  public class CCSGameRulesProxy {public bool IsValid {get;set;} = true; public CCSGameRules? GameRules {get;set;}}
  public class EventPlayerSpawn{public CCSPlayerController? Userid{get;set;}}
- public static class Listeners {public delegate void OnClientDisconnectPost(int slot);}
+ public static class Listeners {public delegate void OnClientDisconnectPost(int slot); public delegate void OnMapStart(string map);}
  public class BasePlugin {
  public virtual string ModuleAuthor=>"";public virtual string ModuleName=>"";public virtual string ModuleVersion=>"";
  public virtual void OnAllPluginsLoaded(bool b){} public virtual void Unload(bool b){}
  public Dictionary<string,Action<CCSPlayerController?,CommandInfo>> Commands=new();
  public Action<EventPlayerSpawn> Spawn=_=>{};
  public Action<EventRoundStart> RoundStart=_=>{};
+ public Action<string> MapStart = _ => {};
  public JsonStringLocalizer Localizer = new(Path.Combine(AppContext.BaseDirectory, "lang"));
  public void AddCommand(string name,string desc,Action<CCSPlayerController?,CommandInfo> f)=>Commands[name]=f;
  public void RegisterEventHandler<T>(Func<T,GameEventInfo,HookResult> f,HookMode mode=HookMode.Post)
@@ -197,7 +288,10 @@ namespace CounterStrikeSharp.API.Core {
      if (typeof(T)==typeof(EventPlayerSpawn)) Spawn=e=>f((T)(object)e,new());
      if (typeof(T)==typeof(EventRoundStart)) RoundStart=e=>f((T)(object)e,new());
  }
- public void RegisterListener<T>(T f) where T:Delegate{}
+ public void RegisterListener<T>(T f) where T : Delegate
+ {
+     if (f is Listeners.OnMapStart listener) MapStart = map => listener(map);
+ }
  }
  public class Pawn {public IntPtr Handle=new(123); public bool InBuyZone=true;public bool IsValid=true;}
  public class PawnRef{public Pawn? Value=new();}
@@ -222,8 +316,13 @@ namespace CounterStrikeSharp.API {
  using CounterStrikeSharp.API.Core;
  public static class Utilities {
  public static CCSGameRulesProxy? GameRulesProxy;
- public static IEnumerable<T> FindAllEntitiesByDesignerName<T>(string designerName) =>
-     designerName == "cs_gamerules" && GameRulesProxy is T proxy ? [proxy] : [];
+ public static int GameRulesSearches;
+ public static IEnumerable<T> FindAllEntitiesByDesignerName<T>(string designerName)
+ {
+     if (designerName != "cs_gamerules") yield break;
+     GameRulesSearches++;
+     if (GameRulesProxy is T proxy) yield return proxy;
+ }
  public static string LastSchema="";public static bool FailGetPlayers; public static List<CCSPlayerController> Players = new(); public static List<CCSPlayerController> GetPlayers()=>FailGetPlayers ? throw new Exception("Global Variables not initialized yet") : Players;public static void SetStateChanged(CCSPlayerController p,string c,string f)=>LastSchema=c+"."+f;}
  public static class Server {static Queue<Action> q=new();public static void NextFrame(Action f)=>q.Enqueue(f); public static void Drain(){while(q.TryDequeue(out var f))f();}}
 }

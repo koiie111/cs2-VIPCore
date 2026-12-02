@@ -71,6 +71,7 @@ public class BuyTeamWeapon : VipFeatureBase
 
     private readonly BasePlugin _plugin;
     private readonly Dictionary<int, IntPtr> _readyPawns = new();
+    private CCSGameRulesProxy? _gameRulesProxy;
     private bool _stopped;
 
     public void Stop()
@@ -80,6 +81,7 @@ public class BuyTeamWeapon : VipFeatureBase
         Api.PlayerLoaded -= OnPlayerLoaded;
         Api.PlayerRemoved -= OnPlayerRemoved;
         _readyPawns.Clear();
+        _gameRulesProxy = null;
     }
 
     public BuyTeamWeapon(BasePlugin basePlugin, IVipCoreApi api, bool hotReload) : base(api)
@@ -108,6 +110,7 @@ public class BuyTeamWeapon : VipFeatureBase
             info.ReplyToCommand($"BuyTeamWeapon {basePlugin.ModuleVersion} spawn_gate=on account_sync=on ready={_readyPawns.Count}");
         });
         basePlugin.RegisterEventHandler<EventRoundStart>(EventRoundStart);
+        basePlugin.RegisterListener<Listeners.OnMapStart>(_ => _gameRulesProxy = null);
 
         foreach (var weapon in Weapons)
             basePlugin.AddCommand($"css_{weapon.Command}", $"Buy {weapon.Command}", (player, _) => BuyWeapon(player, weapon));
@@ -151,6 +154,17 @@ public class BuyTeamWeapon : VipFeatureBase
     private bool CanBuyTeamWeapon(CCSPlayerController player) =>
         IsClientVip(player) && PlayerHasFeature(player) && GetFeatureValue<bool>(player);
 
+    private CCSGameRules? GetGameRules()
+    {
+        if (_gameRulesProxy is not { IsValid: true })
+        {
+            _gameRulesProxy = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules")
+                .FirstOrDefault(proxy => proxy.IsValid);
+        }
+
+        return _gameRulesProxy?.GameRules;
+    }
+
     private void BuyWeapon(CCSPlayerController? player, Weapon weapon)
     {
         if (_stopped || player is null || !player.IsValid) return;
@@ -174,8 +188,7 @@ public class BuyTeamWeapon : VipFeatureBase
             return;
         }
 
-        var gameRules = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules")
-            .FirstOrDefault(proxy => proxy.IsValid)?.GameRules;
+        var gameRules = GetGameRules();
         if (gameRules is null)
         {
             PrintToChat(player, _plugin.Localizer["buyteamweapon.give_failed"]);
