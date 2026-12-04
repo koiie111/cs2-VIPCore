@@ -1,5 +1,9 @@
-﻿using CounterStrikeSharp.API.Core;
+using System.Reflection;
+using System.Text.Json;
+using CounterStrikeSharp.API;
+using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using Microsoft.Extensions.Logging;
 using RanksApi;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
@@ -10,28 +14,64 @@ public class VipExperienceMultiplier : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] Experience Multiplier";
-    public override string ModuleVersion => "v1.0.0";
+    public override string ModuleVersion => "v1.0.1";
 
-    private IVipCoreApi? _vipApi;
-    private IRanksApi? _ranksApi;
-    private ExperienceMultiplier _experienceMultiplier;
-    private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
+    private readonly PluginCapability<IVipCoreApi> _vipCapability = new("vipcore:core");
+    private ExperienceMultiplier? _feature;
+    private bool _missingDependencyLogged;
 
     public override void OnAllPluginsLoaded(bool hotReload)
     {
-        _vipApi = PluginCapability.Get();
-        if (_vipApi == null) return;
+        if (_feature != null) return;
 
-        _ranksApi = IRanksApi.Capability.Get();
-        if (_ranksApi is null) return;
+        var vipApi = GetProvider(_vipCapability);
+        var ranksApi = GetProvider(IRanksApi.Capability);
+        if (vipApi == null || ranksApi == null)
+        {
+            if (!_missingDependencyLogged)
+            {
+                Logger.LogWarning("Experience Multiplier is inactive. Missing providers: {Providers}",
+                    vipApi == null && ranksApi == null ? "VIPCore, Ranks" : vipApi == null ? "VIPCore" : "Ranks");
+                _missingDependencyLogged = true;
+            }
 
-        _experienceMultiplier = new ExperienceMultiplier(this, _vipApi, _ranksApi);
-        _vipApi.RegisterFeature(_experienceMultiplier);
+            return;
+        }
+
+        var feature = new ExperienceMultiplier(this, vipApi, ranksApi);
+        try
+        {
+            vipApi.RegisterFeature(feature, FeatureType.Toggle);
+            feature.Start();
+            _feature = feature;
+        }
+        catch
+        {
+            feature.Stop();
+            vipApi.UnRegisterFeature(feature);
+            throw;
+        }
     }
 
     public override void Unload(bool hotReload)
     {
-        _vipApi?.UnRegisterFeature(_experienceMultiplier);
+        if (_feature is not { } feature) return;
+
+        _feature = null;
+        feature.Stop();
+        feature.Api.UnRegisterFeature(feature);
+    }
+
+    private static T? GetProvider<T>(PluginCapability<T> capability) where T : class
+    {
+        try
+        {
+            return capability.Get();
+        }
+        catch (KeyNotFoundException)
+        {
+            return null;
+        }
     }
 }
 
@@ -39,31 +79,125 @@ public class ExperienceMultiplier : VipFeatureBase
 {
     public override string Feature => "exp_multiplier";
 
-    private readonly float[] _multiplier = new float[70];
+    private readonly BasePlugin _plugin;
+    private readonly IRanksApi _ranksApi;
+    private readonly float[] _multipliers = new float[70];
+    private readonly Listeners.OnClientDisconnect _onDisconnect;
+    private readonly Action<CCSPlayerController, string, FeatureState> _onStateSet;
+    private EventInfo? _stateSetEvent;
+    private EventInfo? _refreshEvent;
+    private bool _disconnectRegistered;
+    private bool _stopped;
 
     public ExperienceMultiplier(BasePlugin basePlugin, IVipCoreApi api, IRanksApi ranksApi) : base(api)
     {
-        ranksApi.PlayerExperienceChanged += (controller, i) => (int)(i * _multiplier[controller.Slot]);
+        _plugin = basePlugin;
+        _ranksApi = ranksApi;
+        _onDisconnect = ResetSlot;
+        _onStateSet = OnFeatureStateSet;
+        Array.Fill(_multipliers, 1f);
+    }
 
-        basePlugin.RegisterEventHandler<EventPlayerDisconnect>((@event, info) =>
+    internal void Start()
+    {
+        // Older shared VIPCore assemblies may not expose these optional events.
+        var apiType = Api.GetType();
+        var stateSet = apiType.GetEvent("PlayerFeatureStateSet");
+        var availability = apiType.GetEvent("FeatureAvailabilityChanged");
+        var refresh = availability ?? apiType.GetEvent("ConfigReloaded");
+        stateSet?.AddEventHandler(Api, _onStateSet);
+        _stateSetEvent = stateSet;
+        refresh?.AddEventHandler(Api, (Action)RestorePlayers);
+        _refreshEvent = refresh;
+        if (stateSet != null && availability != null)
+            Api.OnPlayerSpawn -= OnPlayerSpawn;
+
+        _plugin.RegisterListener(_onDisconnect);
+        _disconnectRegistered = true;
+        _ranksApi.PlayerExperienceChanged += ApplyMultiplier;
+        Server.NextWorldUpdate(RestorePlayers);
+    }
+
+    internal void Stop()
+    {
+        if (_stopped) return;
+
+        _stopped = true;
+        _ranksApi.PlayerExperienceChanged -= ApplyMultiplier;
+        Api.OnPlayerSpawn -= OnPlayerSpawn;
+        Api.PlayerLoaded -= OnPlayerLoaded;
+        Api.PlayerRemoved -= OnPlayerRemoved;
+        _stateSetEvent?.RemoveEventHandler(Api, _onStateSet);
+        _refreshEvent?.RemoveEventHandler(Api, (Action)RestorePlayers);
+        if (_disconnectRegistered)
+            _plugin.RemoveListener(_onDisconnect);
+    }
+
+    private int? ApplyMultiplier(CCSPlayerController player, int exp)
+    {
+        if (exp == 0) return 0;
+
+        var slot = player.Slot;
+        return IsValidSlot(slot) ? (int)(exp * _multipliers[slot]) : exp;
+    }
+
+    public override void OnPlayerLoaded(CCSPlayerController player, string group) => RefreshPlayer(player);
+
+    public override void OnPlayerSpawn(CCSPlayerController player) => RefreshPlayer(player);
+
+    public override void OnPlayerRemoved(CCSPlayerController player, string group) => ResetSlot(player.Slot);
+
+    public override void OnSelectItem(CCSPlayerController player, FeatureState state) => RefreshPlayer(player, state);
+
+    private void OnFeatureStateSet(CCSPlayerController player, string feature, FeatureState state)
+    {
+        if (feature == Feature) OnSelectItem(player, state);
+    }
+
+    private void RestorePlayers()
+    {
+        if (_stopped) return;
+
+        Array.Fill(_multipliers, 1f);
+        foreach (var player in Utilities.GetPlayers())
+            RefreshPlayer(player);
+    }
+
+    private void RefreshPlayer(CCSPlayerController player, FeatureState? selectedState = null)
+    {
+        if (_stopped || !player.IsValid) return;
+
+        var slot = player.Slot;
+        if (!IsValidSlot(slot)) return;
+
+        _multipliers[slot] = 1f;
+        if ((selectedState is not null and not FeatureState.Enabled) ||
+            player.IsBot || player.IsHLTV || !IsClientVip(player) || !PlayerHasFeature(player) ||
+            (selectedState ?? GetPlayerFeatureState(player)) != FeatureState.Enabled)
+            return;
+
+        try
         {
-            var player = @event.Userid;
-            if (player is null) return HookResult.Continue;
+            var multiplier = GetFeatureValue<float>(player);
+            if (float.IsFinite(multiplier))
+            {
+                _multipliers[slot] = multiplier;
+                return;
+            }
 
-            _multiplier[player.Slot] = 1;
-            return HookResult.Continue;
-        });
+            _plugin.Logger.LogWarning("Ignoring non-finite {Feature}. Slot {Slot} will receive base XP.", Feature, slot);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidCastException or KeyNotFoundException)
+        {
+            // An invalid group value must not interrupt other VIPCore subscribers.
+            _plugin.Logger.LogWarning(ex, "Invalid {Feature}. Slot {Slot} will receive base XP.", Feature, slot);
+        }
     }
 
-    public override void OnSelectItem(CCSPlayerController player, FeatureState state)
+    private void ResetSlot(int slot)
     {
-        _multiplier[player.Slot] = state is FeatureState.Enabled ? GetFeatureValue<float>(player) : 1;
+        if (IsValidSlot(slot)) _multipliers[slot] = 1f;
     }
 
-    public override void OnPlayerSpawn(CCSPlayerController player)
-    {
-        if (!PlayerHasFeature(player)) return;
-
-        _multiplier[player.Slot] = GetPlayerFeatureState(player) is FeatureState.Enabled ? GetFeatureValue<float>(player) : 1;
-    }
+    private bool IsValidSlot(int slot) => (uint)slot < (uint)_multipliers.Length;
 }
