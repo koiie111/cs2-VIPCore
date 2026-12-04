@@ -1,3 +1,4 @@
+using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Modules.Commands;
@@ -10,7 +11,7 @@ public class VipResetDeaths : BasePlugin
 {
     public override string ModuleAuthor => "WodiX";
     public override string ModuleName => "[VIP] ResetDeaths";
-    public override string ModuleVersion => "v1.0.2";
+    public override string ModuleVersion => "v1.0.3";
 
     private ResetDeaths? _resetDeaths;
     private IVipCoreApi? _api;
@@ -79,7 +80,12 @@ public class ResetDeaths : VipFeatureBase
         if (!GetFeatureValue<bool>(player)) return;
         if (player.PlayerPawn.Value == null) return;
         
-        tracking.MatchStats.Deaths = 0;
+        ref var deaths = ref tracking.MatchStats.Deaths;
+        if (deaths != 0)
+        {
+            deaths = 0;
+            Utilities.SetStateChanged(player, "CCSPlayerController", "m_pActionTrackingServices");
+        }
         PrintToChat(player, GetTranslatedText("vip.ResetDeaths"));
     }
 }
