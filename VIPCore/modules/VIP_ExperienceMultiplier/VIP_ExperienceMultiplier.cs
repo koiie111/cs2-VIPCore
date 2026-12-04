@@ -38,11 +38,20 @@ public class VipExperienceMultiplier : BasePlugin
             return;
         }
 
+        // Earlier cores list configured keys even before a module registers them.
+        // Cores with state notifications list registered features and ignore a second owner.
+        if (vipApi.GetType().GetEvent("PlayerFeatureStateSet") != null &&
+            vipApi.GetAllRegisteredFeatures().Any(entry => entry.feature == ExperienceMultiplier.FeatureName))
+        {
+            Logger.LogWarning("Experience Multiplier is inactive. {Feature} is already registered.", ExperienceMultiplier.FeatureName);
+            return;
+        }
+
         var feature = new ExperienceMultiplier(this, vipApi, ranksApi);
         try
         {
             vipApi.RegisterFeature(feature, FeatureType.Toggle);
-            feature.Start();
+            feature.Start(hotReload);
             _feature = feature;
         }
         catch
@@ -77,7 +86,8 @@ public class VipExperienceMultiplier : BasePlugin
 
 public class ExperienceMultiplier : VipFeatureBase
 {
-    public override string Feature => "exp_multiplier";
+    internal const string FeatureName = "exp_multiplier";
+    public override string Feature => FeatureName;
 
     private readonly BasePlugin _plugin;
     private readonly IRanksApi _ranksApi;
@@ -98,7 +108,7 @@ public class ExperienceMultiplier : VipFeatureBase
         Array.Fill(_multipliers, 1f);
     }
 
-    internal void Start()
+    internal void Start(bool hotReload)
     {
         // Older shared VIPCore assemblies may not expose these optional events.
         var apiType = Api.GetType();
@@ -115,7 +125,10 @@ public class ExperienceMultiplier : VipFeatureBase
         _plugin.RegisterListener(_onDisconnect);
         _disconnectRegistered = true;
         _ranksApi.PlayerExperienceChanged += ApplyMultiplier;
-        Server.NextWorldUpdate(RestorePlayers);
+        if (hotReload)
+            RestorePlayers();
+        else
+            Server.NextWorldUpdate(RestorePlayers);
     }
 
     internal void Stop()

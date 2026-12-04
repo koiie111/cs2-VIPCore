@@ -26,6 +26,12 @@ static void CheckEvents()
     var plugin = Load(vip, ranks, player, other);
 
     Equal("feature key", "exp_multiplier", vip.Registered!.Feature);
+    var owner = vip.Registered;
+    var duplicate = new VipExperienceMultiplier();
+    duplicate.OnAllPluginsLoaded(true);
+    Equal("duplicate leaves Ranks subscriber order intact", 1, ranks.Subscribers);
+    duplicate.Unload(true);
+    Equal("duplicate unload preserves menu owner", owner, vip.Registered);
     Equal("spawn handler removed", 0, vip.SpawnSubscribers);
     Equal("two optional subscriptions", 2, vip.OptionalSubscribers);
     Equal("new ordinary player", 5, ranks.Apply(player, 5));
@@ -188,7 +194,7 @@ static void CheckLifecycle()
     plugin.FailListenerRegistration = false;
 
     Utilities.Enumerations = 0;
-    plugin.OnAllPluginsLoaded(true);
+    plugin.OnAllPluginsLoaded(false);
     plugin.Unload(true);
     Server.RunWorldUpdate();
     Equal("queued restore ignored after unload", 0, Utilities.Enumerations);
@@ -197,6 +203,11 @@ static void CheckLifecycle()
     Func<CCSPlayerController, int, int?> before = (_, _) => 123;
     Func<CCSPlayerController, int, int?> after = (_, _) => 456;
     var player = new CCSPlayerController(3) { IsVip = true, Multiplier = 2 };
+    Utilities.Players = [player];
+    plugin = new VipExperienceMultiplier();
+    plugin.OnAllPluginsLoaded(true);
+    Equal("first XP in the hot-load frame", 10, ranks.Apply(player, 5));
+    plugin.Unload(true);
     for (var cycle = 0; cycle < 3; cycle++)
     {
         ranks.PlayerExperienceChanged += before;

@@ -129,6 +129,7 @@ namespace VipCoreApi
         event Action<CCSPlayerController>? OnPlayerSpawn;
         event Action<CCSPlayerController, string>? PlayerLoaded;
         event Action<CCSPlayerController, string>? PlayerRemoved;
+        IEnumerable<(string feature, object value)> GetAllRegisteredFeatures();
         void RegisterFeature(VipFeatureBase feature, FeatureType type = FeatureType.Toggle);
         void UnRegisterFeature(VipFeatureBase feature);
         bool IsClientVip(CCSPlayerController player);
@@ -175,8 +176,15 @@ namespace VipCoreApi
         public bool FailRegistration;
         public bool BadValue;
 
+        // Old VIPCore returned all configured keys, including those with no registered owner.
+        public virtual IEnumerable<(string feature, object value)> GetAllRegisteredFeatures()
+        {
+            yield return ("exp_multiplier", 2f);
+        }
+
         public void RegisterFeature(VipFeatureBase feature, FeatureType type)
         {
+            if (Registered != null) return;
             Registered = feature;
             if (FailRegistration) throw new InvalidOperationException("Registration failed");
         }
@@ -232,6 +240,11 @@ namespace VipCoreApi
 
     public class CurrentVip : ReloadVip
     {
+        public override IEnumerable<(string feature, object value)> GetAllRegisteredFeatures()
+        {
+            if (Registered != null) yield return (Registered.Feature, 2f);
+        }
+
         public event Action<CCSPlayerController, string, FeatureState>? PlayerFeatureStateSet;
         public event Action? FeatureAvailabilityChanged;
         public int OptionalSubscribers => ReloadSubscribers + (PlayerFeatureStateSet?.GetInvocationList().Length ?? 0) +
