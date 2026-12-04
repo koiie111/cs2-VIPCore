@@ -108,10 +108,9 @@ static void CheckListeners()
     listeners.Update(TrailListener.None);
     Require(registered == TrailListener.None && queued.Count == 0, "Off starts without callbacks");
 
-    listeners.Update(TrailListener.Tick);
     listeners.Update(publicTrail);
     listeners.Update(publicTrail);
-    Require(registered == publicTrail && changes == 2, "First entity wakes deletion while a public trail is sampled");
+    Require(registered == publicTrail && changes == 2, "First public owner wakes sampling and deletion");
     listeners.Update(all);
     Require(registered == all, "Restriction takes effect before the next snapshot");
     listeners.Update(publicTrail);
