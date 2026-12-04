@@ -11,10 +11,12 @@ var cases = new (string Name, Action Run)[]
     ("Duplicate initialization and empty lifecycle events", InitializeOnce),
     ("A second module instance must leave the registered owner alone", DuplicateModule),
     ("Partial registration and absent provider", InitializationFailure),
+    ("A late provider registers once and unload cancels pending discovery", LateProvider),
     ("No access, global disable, and disabled states", NoGrant),
     ("Nonpositive target and missing entity services", NoPawn),
     ("Top up the deficit with one pawn lookup saved", Grant),
     ("Second give uses the current pawn", PawnChangesDuringGive),
+    ("Death or disconnect cancels outstanding grants", InterruptedGrant),
     ("Configuration and toggle changes take effect at next spawn", LiveSettings),
 };
 
@@ -131,6 +133,33 @@ static void DuplicateModule()
     Check(api.Registered == null && api.SpawnSubscribers == 0, "The owner left a subscription behind");
 }
 
+static void LateProvider()
+{
+    var providers = PluginCapability<IVipCoreApi>.Providers;
+    providers.Clear();
+    var plugin = new VipHealthshot();
+    plugin.OnAllPluginsLoaded(false);
+    var retry = plugin.Timers.Single();
+    providers["vipcore:core"] = () => null;
+    retry.Tick();
+    Check(plugin.Timers.Single() == retry, "Waiting for VIPCore accumulated timers");
+
+    var unloaded = new VipHealthshot();
+    unloaded.OnAllPluginsLoaded(true);
+    var cancelled = unloaded.Timers.Single();
+    unloaded.Unload(true);
+    var api = new TestApi();
+    providers["vipcore:core"] = () => api;
+    cancelled.Tick();
+    Check(unloaded.Timers.Count == 0 && api.Registrations == 0, "Unloaded module kept waiting for VIPCore");
+
+    retry.Tick();
+    retry.Tick();
+    Check(plugin.Timers.Count == 0 && api.Registrations == 1 && api.SpawnSubscribers == 1,
+        "Late VIPCore was not registered exactly once or the timer stayed active");
+    plugin.Unload(false);
+}
+
 static void NoGrant()
 {
     foreach (var api in new[]
@@ -244,6 +273,29 @@ static void LiveSettings()
     api.Value = 1;
     api.PlayerSpawn(nextSpawn);
     Check(nextSpawn.PlayerPawn.Pawn!.WeaponServices!.Ammo[20] == 1, "Changed group target was ignored");
+}
+
+static void InterruptedGrant()
+{
+    foreach (var invalidate in new Action<CCSPlayerController>[]
+    {
+        p => p.PawnIsAlive = false,
+        p => p.IsValid = false
+    })
+    {
+        var api = new TestApi();
+        Load(api);
+        var dead = NewPlayer();
+        invalidate(dead);
+        api.PlayerSpawn(dead);
+        Check(api.ValueReads == 0 && dead.PlayerPawn.Reads == 0, "Ineligible player reached the inventory path");
+
+        var player = NewPlayer();
+        var items = player.PlayerPawn.Pawn!.Services!;
+        items.OnGive = () => invalidate(player);
+        api.PlayerSpawn(player);
+        Check(items.Gives == 1, "Grant continued after the first native call invalidated the recipient");
+    }
 }
 
 static CCSPlayerController NewPlayer()

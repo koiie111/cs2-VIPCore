@@ -1,6 +1,20 @@
 using CounterStrikeSharp.API.Core;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
+using CounterStrikeSharp.API.Modules.Timers;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
+
+namespace CounterStrikeSharp.API.Modules.Timers
+{
+    public enum TimerFlags { REPEAT = 1 }
+
+    public sealed class Timer(Action callback)
+    {
+        private bool _killed;
+        public void Kill() => _killed = true;
+        public void Tick() { if (!_killed) callback(); }
+    }
+}
 
 namespace CounterStrikeSharp.API.Core
 {
@@ -11,11 +25,20 @@ namespace CounterStrikeSharp.API.Core
         public abstract string ModuleVersion { get; }
         public virtual void OnAllPluginsLoaded(bool hotReload) { }
         public virtual void Unload(bool hotReload) { }
+        public List<Timer> Timers { get; } = [];
+        public Timer AddTimer(float interval, Action callback, TimerFlags flags)
+        {
+            if (interval <= 0 || flags != TimerFlags.REPEAT) throw new ArgumentException("Expected a periodic retry.");
+            var timer = new Timer(callback);
+            Timers.Add(timer);
+            return timer;
+        }
     }
 
     public sealed class CCSPlayerController : CEntityInstance
     {
         public PawnHandle PlayerPawn { get; } = new();
+        public bool PawnIsAlive { get; set; } = true;
 
         public void GiveNamedItem(string name)
         {

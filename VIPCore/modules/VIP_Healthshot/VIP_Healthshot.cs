@@ -1,6 +1,8 @@
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Timers;
 using VipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIP_Healthshot;
 
@@ -12,8 +14,11 @@ public class VipHealthshot : BasePlugin
 
     private readonly PluginCapability<IVipCoreApi> _capability = new("vipcore:core");
     private Healthshot? _healthshot;
+    private Timer? _providerRetry;
 
-    public override void OnAllPluginsLoaded(bool hotReload)
+    public override void OnAllPluginsLoaded(bool hotReload) => TryRegister();
+
+    private void TryRegister()
     {
         if (_healthshot is not null) return;
 
@@ -25,11 +30,18 @@ public class VipHealthshot : BasePlugin
         catch (KeyNotFoundException)
         {
             // CounterStrikeSharp throws if the capability has no provider.
+            api = null;
+        }
+
+        if (api is null)
+        {
+            _providerRetry ??= AddTimer(5f, TryRegister, TimerFlags.REPEAT);
             return;
         }
 
+        StopProviderRetry();
         // RegisterFeature ignores occupied keys, but the constructor subscribes immediately.
-        if (api is null || api.GetAllRegisteredFeatures().Any(entry => entry.feature == Healthshot.FeatureName))
+        if (api.GetAllRegisteredFeatures().Any(entry => entry.feature == Healthshot.FeatureName))
             return;
 
         var healthshot = new Healthshot(api);
@@ -47,9 +59,18 @@ public class VipHealthshot : BasePlugin
 
     public override void Unload(bool hotReload)
     {
+        StopProviderRetry();
         if (_healthshot is not { } healthshot) return;
         _healthshot = null;
         Unregister(healthshot);
+    }
+
+    private void StopProviderRetry()
+    {
+        if (_providerRetry is null) return;
+        _providerRetry.Kill();
+        Timers.Remove(_providerRetry);
+        _providerRetry = null;
     }
 
     private static void Unregister(Healthshot healthshot)
@@ -76,9 +97,11 @@ public class Healthshot : VipFeatureBase
 
     public override void OnPlayerSpawn(CCSPlayerController player)
     {
-        if (!IsClientVip(player) || !PlayerHasFeature(player) ||
+        if (!player.IsValid || !IsClientVip(player) || !PlayerHasFeature(player) ||
             GetPlayerFeatureState(player) != IVipCoreApi.FeatureState.Enabled) return;
 
+        // The VIPCore spawn timer may run after the player has died.
+        if (!player.PawnIsAlive) return;
         var target = GetFeatureValue<int>(player);
         if (target <= 0) return;
 
@@ -92,7 +115,7 @@ public class Healthshot : VipFeatureBase
 
         // A native give can run other plugins' callbacks. Resolve the current pawn again for each subsequent give.
         var remaining = target - current - 1;
-        for (var i = 0; i < remaining && player.IsValid; i++)
+        for (var i = 0; i < remaining && player.IsValid && player.PawnIsAlive; i++)
             player.GiveNamedItem(ItemName);
     }
 }
