@@ -152,6 +152,7 @@ internal sealed class SmokeColor : VipFeatureBase
         session.CustomUntil = 0;
         var current = session.Loading ? Text("smoke.loading") : Describe(EffectiveChoice(player, session));
         var menu = CreateMenu(Text("smoke.menu", current));
+        menu.PostSelectAction = PostSelectAction.Close;
         foreach (var (name, color) in Presets)
             menu.AddMenuOption(Text(name), (controller, _) => Select(controller, session, color));
 
@@ -171,7 +172,6 @@ internal sealed class SmokeColor : VipFeatureBase
         }
 
         session.CustomUntil = Environment.TickCount64 + 30_000;
-        MenuManager.CloseActiveMenu(player);
         PrintToChat(player, Text("smoke.prompt", prefix));
     }
 
