@@ -168,7 +168,8 @@ namespace CounterStrikeSharp.API.Core
         internal static BasePlugin Instance = null!;
         private readonly Dictionary<Type, Delegate> _listeners = new();
         private readonly Dictionary<Type, Delegate> _events = new();
-        internal Func<CCSPlayerController?, object?, HookResult>? Reload;
+        internal Func<CCSPlayerController?, object?, HookResult>? BeforeReload;
+        internal Func<CCSPlayerController?, object?, HookResult>? AfterReload;
         internal readonly List<Modules.Timers.Timer> Timers = new();
         public Modules.Timers.Timer AddTimer(float interval, Action callback, Modules.Timers.TimerFlags flags)
         {
@@ -193,8 +194,12 @@ namespace CounterStrikeSharp.API.Core
             _listeners.Remove(typeof(T));
         }
         public void RegisterEventHandler<T>(Func<T, object?, HookResult> handler) => _events.Add(typeof(T), handler);
-        public void AddCommandListener(string name, Func<CCSPlayerController?, object?, HookResult> handler, HookMode mode) =>
-            Reload = name == "css_vip_reload" && mode == HookMode.Post ? handler : throw new InvalidOperationException();
+        public void AddCommandListener(string name, Func<CCSPlayerController?, object?, HookResult> handler, HookMode mode)
+        {
+            if (name != "css_vip_reload") throw new InvalidOperationException(name);
+            if (mode == HookMode.Pre) BeforeReload = handler;
+            else AfterReload = handler;
+        }
         internal bool HasListener<T>() where T : Delegate => _listeners.ContainsKey(typeof(T));
         internal void Invoke<T>(Action<T> call) where T : Delegate
         {

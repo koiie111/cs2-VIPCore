@@ -118,8 +118,9 @@ static void VerifyLifecycle(bool notifications)
         BasePlugin.Instance = plugin;
         void Reload()
         {
+            plugin.BeforeReload?.Invoke(null, null);
             if (api is NotifyingApi modern) modern.NotifyReload();
-            else plugin.Reload!(null, null);
+            plugin.AfterReload?.Invoke(null, null);
         }
         var owner = Join(0, 1, 2, 1000);
         var viewer = Join(64, 2, 2, 1010);
@@ -268,10 +269,20 @@ static void VerifyLifecycle(bool notifications)
         api.Menu!.Click(owner, "playerparticle.Reset");
         Check(Particle().Origin?.Z == 80 && !plugin.HasListener<Listeners.CheckTransmit>(),
             "Reset restores the reloaded height and the default visibility");
+        // VIPCore installs vip.json before loading vip_core.json. A later error skips both notifications.
+        plugin.BeforeReload?.Invoke(null, null);
+        api.Entries["premium"] = """[{"name":"Renamed","particle":"fire.vpcf","offset":85}]""";
+        Server.Advance();
+        Check(Particle().Origin?.Z == 85, "An interrupted reload restores from the installed group config");
+        plugin.Fire(new EventPlayerDeath(owner));
+        plugin.Fire(new EventPlayerSpawn(owner));
+        Server.Advance();
+        Check(Particle().Origin?.Z == 85, "Respawn uses the installed group config after an interrupted reload");
         api.Entries["premium"] = """[{"name":"Renamed","particle":"fire.vpcf","offset":90}]""";
         api.SetState(owner, FeatureState.Enabled);
         Check(Particle().Origin?.Z == 90, "State refresh before config notification reads the new entries");
-        Reload();
+        if (api is NotifyingApi notifyingApi) notifyingApi.NotifyReload();
+        else Reload();
         Server.Advance();
         Check(Particle().Origin?.Z == 90, "Reload applies a changed offset for an already precached path");
         api.Entries["premium"] = """[{"name":"Renamed","particle":"FIRE.vpcf"}]""";
@@ -419,7 +430,12 @@ static void SpawnBenchmark()
         Server.Advance();
         void Batch()
         {
-            if (mode == "reload") api.NotifyReload();
+            if (mode == "reload")
+            {
+                plugin.BeforeReload?.Invoke(null, null);
+                api.NotifyReload();
+                plugin.AfterReload?.Invoke(null, null);
+            }
             else
             {
                 foreach (var ev in deaths) plugin.Fire(ev);

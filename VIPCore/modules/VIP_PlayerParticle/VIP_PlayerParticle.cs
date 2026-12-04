@@ -289,16 +289,17 @@ public class PlayerParticle : VipFeatureBase
             _visibility.SetViewer(slot, false, 0, MineMode.All, OthersMode.All, true);
             SyncTransmit();
         });
-        if (_availabilityEvent == null)
+        // vip.json can already be installed when a later reload step fails, skipping ConfigReloaded.
+        // Invalidate before the command and restore next frame, after the core finishes its attempt.
+        plugin.AddCommandListener("css_vip_reload", (player, _) =>
         {
-            // Older VIPCore versions expose config reload only as a command.
-            plugin.AddCommandListener("css_vip_reload", (player, _) =>
+            if (player == null || AdminManager.PlayerHasPermissions(player, "@css/root"))
             {
-                if (player == null || AdminManager.PlayerHasPermissions(player, "@css/root"))
-                    QueueRestore();
-                return HookResult.Continue;
-            }, HookMode.Post);
-        }
+                _entriesByGroup?.Clear();
+                QueueRestore();
+            }
+            return HookResult.Continue;
+        }, HookMode.Pre);
     }
 
     private void QueueRestore()
