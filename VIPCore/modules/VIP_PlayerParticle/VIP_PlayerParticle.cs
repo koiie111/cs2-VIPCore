@@ -19,7 +19,7 @@ public class VipPlayerParticle : BasePlugin
 {
     public override string ModuleAuthor => "ByDexterTR (original), ported for cs2-VIPCore";
     public override string ModuleName => "[VIP] Player Particle";
-    public override string ModuleVersion => "1.0.4";
+    public override string ModuleVersion => "1.0.5";
     public override string ModuleDescription => "Attaches a selectable particle effect to VIP players";
 
     private PlayerParticle? _feature;
@@ -179,6 +179,9 @@ public class PlayerParticle : VipFeatureBase
     private readonly Func<HashSet<string>?> _getPrecached;
     private readonly EventInfo? _featureStateEvent;
     private readonly EventInfo? _availabilityEvent;
+    private readonly EventInfo? _configReloadEvent;
+    private readonly Action? _configReloadHandler;
+    private readonly Dictionary<string, List<PlayerParticleEntry>>? _entriesByGroup;
     private readonly Listeners.CheckTransmit _checkTransmit;
     private readonly Listeners.OnEntityDeleted _entityDeleted;
     private bool _transmitRegistered;
@@ -201,6 +204,16 @@ public class PlayerParticle : VipFeatureBase
 
         _availabilityEvent = api.GetType().GetEvent("FeatureAvailabilityChanged");
         _availabilityEvent?.AddEventHandler(api, (Action)QueueRestore);
+
+        // Older shared API binaries do not expose a reliable config reload notification.
+        var reload = api.GetType().GetEvent("ConfigReloaded");
+        if (reload?.EventHandlerType == typeof(Action))
+        {
+            _configReloadEvent = reload;
+            _entriesByGroup = new(StringComparer.Ordinal);
+            _configReloadHandler = _entriesByGroup.Clear;
+            reload.AddEventHandler(api, _configReloadHandler);
+        }
 
         plugin.RegisterEventHandler<EventPlayerSpawn>((ev, _) =>
         {
@@ -276,16 +289,17 @@ public class PlayerParticle : VipFeatureBase
             _visibility.SetViewer(slot, false, 0, MineMode.All, OthersMode.All, true);
             SyncTransmit();
         });
-        if (_availabilityEvent == null)
+        // vip.json can already be installed when a later reload step fails, skipping ConfigReloaded.
+        // Invalidate before the command and restore next frame, after the core finishes its attempt.
+        plugin.AddCommandListener("css_vip_reload", (player, _) =>
         {
-            // Older VIPCore versions expose config reload only as a command.
-            plugin.AddCommandListener("css_vip_reload", (player, _) =>
+            if (player == null || AdminManager.PlayerHasPermissions(player, "@css/root"))
             {
-                if (player == null || AdminManager.PlayerHasPermissions(player, "@css/root"))
-                    QueueRestore();
-                return HookResult.Continue;
-            }, HookMode.Post);
-        }
+                _entriesByGroup?.Clear();
+                QueueRestore();
+            }
+            return HookResult.Continue;
+        }, HookMode.Pre);
     }
 
     private void QueueRestore()
@@ -337,6 +351,7 @@ public class PlayerParticle : VipFeatureBase
         _mapGeneration++;
         _roundEnded = false;
         Array.Clear(_prefs);
+        _entriesByGroup?.Clear();
         _reloadQueued = false;
         _spawns.Clear();
         Array.Clear(_active);
@@ -354,6 +369,7 @@ public class PlayerParticle : VipFeatureBase
         Api.PlayerLoaded -= OnPlayerLoaded;
         Api.PlayerRemoved -= OnPlayerRemoved;
         _availabilityEvent?.RemoveEventHandler(Api, (Action)QueueRestore);
+        _configReloadEvent?.RemoveEventHandler(Api, _configReloadHandler);
         _featureStateEvent?.RemoveEventHandler(Api, (Action<CCSPlayerController, string, FeatureState>)OnFeatureStateSet);
         EndMap();
     }
@@ -368,8 +384,9 @@ public class PlayerParticle : VipFeatureBase
 
     private void OnFeatureStateSet(CCSPlayerController player, string feature, FeatureState state)
     {
+        // The core can refresh feature state before notifying us that the config changed.
         if (feature == Feature && !_stopped && player.IsValid && !player.IsBot && ValidSlot(player.Slot))
-            Apply(player);
+            Apply(player, readCurrentConfig: true);
     }
 
     public override void OnPlayerRemoved(CCSPlayerController player, string group)
@@ -552,11 +569,19 @@ public class PlayerParticle : VipFeatureBase
     private bool HasAccess(CCSPlayerController player) =>
         IsClientVip(player) && PlayerHasFeature(player) && GetPlayerFeatureState(player) == FeatureState.Enabled;
 
-    private List<PlayerParticleEntry>? GetEntries(CCSPlayerController player)
+    private List<PlayerParticleEntry>? GetEntries(CCSPlayerController player, bool readCurrentConfig = false)
     {
         try
         {
-            return GetFeatureValue<List<PlayerParticleEntry>>(player);
+            if (readCurrentConfig || _entriesByGroup == null)
+                return GetFeatureValue<List<PlayerParticleEntry>>(player);
+
+            var group = GetClientVipGroup(player);
+            if (_entriesByGroup.TryGetValue(group, out var cached)) return cached;
+
+            var entries = GetFeatureValue<List<PlayerParticleEntry>>(player);
+            if (entries != null) _entriesByGroup.Add(group, entries);
+            return entries;
         }
         catch (Exception)
         {
@@ -602,7 +627,7 @@ public class PlayerParticle : VipFeatureBase
         Remove(slot);
     }
 
-    private void Apply(CCSPlayerController player)
+    private void Apply(CCSPlayerController player, bool readCurrentConfig = false)
     {
         var slot = player.Slot;
         if (!HasAccess(player))
@@ -616,7 +641,7 @@ public class PlayerParticle : VipFeatureBase
         var prefs = Load(player, slot);
         UpdateViewer(slot, player.TeamNum);
         var selected = !_roundEnded && _getPrecached() != null && HasSelection(prefs);
-        ApplySelection(player, prefs, selected ? Current(prefs, GetEntries(player)) : null);
+        ApplySelection(player, prefs, selected ? Current(prefs, GetEntries(player, readCurrentConfig)) : null);
     }
 
     private void ApplySelection(CCSPlayerController player, Prefs prefs, PlayerParticleEntry? entry)
