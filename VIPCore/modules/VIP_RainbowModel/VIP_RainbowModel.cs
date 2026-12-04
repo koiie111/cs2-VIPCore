@@ -5,6 +5,7 @@ using CounterStrikeSharp.API.Modules.Timers;
 using Microsoft.Extensions.Logging;
 using System.Drawing;
 using System.Reflection;
+using System.Text.Json;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
 using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
@@ -20,6 +21,7 @@ public class VipRainbowModel : BasePlugin
     private IVipCoreApi? _api;
     private RainbowModel? _rainbowModel;
     private bool _unloaded;
+    private RainbowTimer? _providerRetry;
 
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
 
@@ -38,10 +40,16 @@ public class VipRainbowModel : BasePlugin
             catch (KeyNotFoundException)
             {
                 // CounterStrikeSharp throws for a capability without a provider.
+            }
+
+            if (_api == null)
+            {
+                _providerRetry ??= new RainbowTimer(this, 5f, Initialize, TimerFlags.REPEAT);
                 return;
             }
 
-            if (_api == null) return;
+            _providerRetry?.Stop();
+            _providerRetry = null;
             _api.OnCoreReady += RegisterFeature;
         }
 
@@ -77,6 +85,8 @@ public class VipRainbowModel : BasePlugin
     public override void Unload(bool hotReload)
     {
         _unloaded = true;
+        _providerRetry?.Stop();
+        _providerRetry = null;
         if (_api is not { } api) return;
         _api = null;
         api.OnCoreReady -= RegisterFeature;
@@ -85,6 +95,36 @@ public class VipRainbowModel : BasePlugin
         _rainbowModel = null;
         feature.Shutdown();
         api.UnRegisterFeature(feature);
+    }
+}
+
+// CSS keeps the timer in BasePlugin.Timers and the delegate in FunctionReference after Kill().
+internal sealed class RainbowTimer
+{
+    private readonly BasePlugin _plugin;
+    private readonly FunctionReference _callback;
+    private readonly Timer _timer;
+
+    public RainbowTimer(BasePlugin plugin, float interval, Action callback, TimerFlags flags)
+    {
+        _plugin = plugin;
+        _callback = FunctionReference.Create(callback);
+        try
+        {
+            _timer = plugin.AddTimer(interval, callback, flags);
+        }
+        catch
+        {
+            FunctionReference.Remove(_callback.Identifier);
+            throw;
+        }
+    }
+
+    public void Stop()
+    {
+        _timer.Kill();
+        _plugin.Timers.Remove(_timer);
+        FunctionReference.Remove(_callback.Identifier);
     }
 }
 
@@ -107,8 +147,8 @@ public class RainbowModel : VipFeatureBase
         public readonly CCSPlayerController Player = player;
         public readonly CCSPlayerPawn Pawn = pawn;
         public readonly uint PawnHandle = pawn.EntityHandle.Raw;
-        public Timer? Timer;
-        public FunctionReference? Callback;
+        public RainbowTimer? Timer;
+        public int LastArgb;
     }
 
     public RainbowModel(BasePlugin basePlugin, IVipCoreApi api) : base(api)
@@ -142,30 +182,21 @@ public class RainbowModel : VipFeatureBase
 
     private void Stop(int slot)
     {
-        if (_effects.Remove(slot, out var effect)) ReleaseTimer(effect);
+        if (_effects.Remove(slot, out var effect)) effect.Timer?.Stop();
     }
 
-    private void ReleaseTimer(Effect effect)
+    private void StopAndReset(int slot)
     {
-        if (effect.Timer is { } timer)
-        {
-            timer.Kill();
-            _plugin.Timers.Remove(timer);
-            effect.Timer = null;
-        }
-
-        if (effect.Callback is { } callback)
-        {
-            // Killing from the timer itself marks it for removal as soon as this invocation returns.
-            // There are no further native invocations of this delegate.
-            FunctionReference.Remove(callback.Identifier);
-            effect.Callback = null;
-        }
+        if (!_effects.Remove(slot, out var effect)) return;
+        effect.Timer?.Stop();
+        // An opaque rainbow color is never zero. Preserve a later color set by another plugin.
+        if (effect.LastArgb != 0 && effect.Pawn.IsValid && effect.Pawn.Render.ToArgb() == effect.LastArgb)
+            SetColor(effect.Pawn, Color.White);
     }
 
     public void StopAll()
     {
-        foreach (var effect in _effects.Values) ReleaseTimer(effect);
+        foreach (var effect in _effects.Values) effect.Timer?.Stop();
         _effects.Clear();
     }
 
@@ -181,7 +212,7 @@ public class RainbowModel : VipFeatureBase
         _plugin.RemoveListener<Listeners.OnClientDisconnectPost>(Stop);
         _plugin.RemoveListener<Listeners.OnMapEnd>(StopAll);
         _plugin.DeregisterEventHandler<EventPlayerDeath>(OnDeath);
-        StopAll();
+        foreach (var slot in _effects.Keys.ToArray()) StopAndReset(slot);
     }
 
     private bool Allowed(CCSPlayerController player) =>
@@ -190,35 +221,38 @@ public class RainbowModel : VipFeatureBase
 
     private bool GetGroupValue(CCSPlayerController player)
     {
-        if (_groupValues == null) return GetFeatureValue<bool>(player);
+        if (_groupValues == null) return ReadGroupValue(player);
         var group = GetClientVipGroup(player);
         if (_groupValues.TryGetValue(group, out var cached)) return cached;
-        var enabled = GetFeatureValue<bool>(player);
+        var enabled = ReadGroupValue(player);
         _groupValues.Add(group, enabled);
         return enabled;
+    }
+
+    private bool ReadGroupValue(CCSPlayerController player)
+    {
+        try
+        {
+            return GetFeatureValue<bool>(player);
+        }
+        catch (JsonException)
+        {
+            // VIPCore logs the invalid setting. Treat it as disabled until the next config reload.
+            return false;
+        }
     }
 
     public override void OnPlayerSpawn(CCSPlayerController player)
     {
         if (_stopped || !player.IsValid) return;
         var slot = player.Slot;
-        Stop(slot);
+        StopAndReset(slot);
         if (!Allowed(player) || !player.PawnIsAlive || player.PlayerPawn.Value is not { IsValid: true } pawn) return;
 
         var effect = new Effect(player, pawn);
         Action recolor = () => UpdateColor(slot, effect);
+        effect.Timer = new RainbowTimer(_plugin, ColorInterval, recolor, TimerFlags.REPEAT | TimerFlags.STOP_ON_MAPCHANGE);
         _effects.Add(slot, effect);
-        try
-        {
-            // AddTimer uses the same permanent reference for this unique delegate.
-            effect.Callback = FunctionReference.Create(recolor);
-            effect.Timer = _plugin.AddTimer(ColorInterval, recolor, TimerFlags.REPEAT | TimerFlags.STOP_ON_MAPCHANGE);
-        }
-        catch
-        {
-            Stop(slot);
-            throw;
-        }
     }
 
     private void UpdateColor(int slot, Effect effect)
@@ -226,16 +260,16 @@ public class RainbowModel : VipFeatureBase
         if (!_effects.TryGetValue(slot, out var current) || current != effect) return;
         var player = effect.Player;
         var pawn = effect.Pawn;
-        var pawnValid = pawn.IsValid;
-        if (!pawnValid || !player.IsValid || !player.PawnIsAlive
+        if (!pawn.IsValid || !player.IsValid || !player.PawnIsAlive
             || player.PlayerPawn.Raw != effect.PawnHandle || !Allowed(player))
         {
-            Stop(slot);
-            if (pawnValid) SetColor(pawn, Color.White);
+            StopAndReset(slot);
             return;
         }
 
-        SetColor(pawn, Color.FromArgb(255, Random.Shared.Next(256), Random.Shared.Next(256), Random.Shared.Next(256)));
+        var color = Color.FromArgb(255, Random.Shared.Next(256), Random.Shared.Next(256), Random.Shared.Next(256));
+        SetColor(pawn, color);
+        effect.LastArgb = color.ToArgb();
     }
 
     public override void OnSelectItem(CCSPlayerController player, FeatureState state)
@@ -248,9 +282,7 @@ public class RainbowModel : VipFeatureBase
 
     private void StopAndReset(CCSPlayerController player)
     {
-        if (_stopped) return;
-        Stop(player.Slot);
-        if (player.IsValid && player.PlayerPawn.Value is { IsValid: true } pawn) SetColor(pawn, Color.White);
+        if (!_stopped && player.IsValid) StopAndReset(player.Slot);
     }
 
     private static void SetColor(CCSPlayerPawn pawn, Color color)

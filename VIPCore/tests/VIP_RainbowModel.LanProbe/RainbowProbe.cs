@@ -5,6 +5,7 @@ using System.Text.Json;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Commands;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
 
@@ -31,11 +32,12 @@ public class RainbowProbe : BasePlugin
         feature.GetType().GetMethod("OnSelectItem")!.Invoke(feature, [player, state]);
     }
 
-    private static Dictionary<string, FeatureState> Seed(CCSPlayerController player, bool enabled)
+    private static Dictionary<string, FeatureState> Seed(CCSPlayerController player, object value)
     {
         var core = Core;
         var users = (IDictionary)core.GetType().GetField("Users")!.GetValue(core)!;
-        var id = player.AuthorizedSteamID?.SteamId64 ?? player.SteamID;
+        var resolveId = core.GetType().GetMethod("GetPlayerSteamId", BindingFlags.Static | BindingFlags.NonPublic, [typeof(CCSPlayerController)]);
+        var id = (ulong?)resolveId?.Invoke(null, [player]) ?? player.SteamID;
         var user = users[id] ?? Activator.CreateInstance(core.GetType().Assembly.GetType("VIPCore.User")!)!;
         user.GetType().GetProperty("group")!.SetValue(user, "QA");
         users[id] = user;
@@ -44,9 +46,9 @@ public class RainbowProbe : BasePlugin
         states[Key] = FeatureState.Enabled;
         var config = core.GetType().GetProperty("Config")!.GetValue(core)!;
         var group = ((IDictionary)config.GetType().GetProperty("Groups")!.GetValue(config)!)["QA"]!;
-        ((IDictionary)group.GetType().GetProperty("Values")!.GetValue(group)!)[Key] = JsonSerializer.SerializeToElement(enabled);
+        ((IDictionary)group.GetType().GetProperty("Values")!.GetValue(group)!)[Key] = JsonSerializer.SerializeToElement(value);
         // This probe edits the test configuration in memory. Publish the same reload signal as VIPCore.
-        Api.GetType().GetMethod("NotifyConfigReloaded", Fields)!.Invoke(Api, null);
+        Api.GetType().GetMethod("NotifyConfigReloaded", Fields)?.Invoke(Api, null);
         return states;
     }
 
@@ -68,23 +70,32 @@ public class RainbowProbe : BasePlugin
         }
     }
 
+    private void AddServerCommand(string name, Action<CommandInfo> run)
+    {
+        AddCommand(name, "", (player, command) =>
+        {
+            if (player == null) run(command);
+        });
+    }
+
     public override void Load(bool hotReload)
     {
-        AddCommand("css_rainbow_status", "", (_, c) => c.ReplyToCommand(
+        AddServerCommand("css_rainbow_status", c => c.ReplyToCommand(
             $"STATUS bots={Bots.Length} spawn={Subscribers("OnPlayerSpawn").Length} loaded={Subscribers("PlayerLoaded").Length} removed={Subscribers("PlayerRemoved").Length} refs={Callbacks().Length}"));
-        AddCommand("css_rainbow_after_unload", "", (_, c) =>
+        AddServerCommand("css_rainbow_after_unload", c =>
         {
             var p = Bots[0];
             Seed(p, true);
             foreach (var callback in Subscribers("OnPlayerSpawn").Cast<Action<CCSPlayerController>>()) callback(p);
             c.ReplyToCommand($"AFTER refs={Callbacks().Length}");
         });
-        AddCommand("css_rainbow_color", "", (_, c) =>
+        AddServerCommand("css_rainbow_color", c =>
         {
             var p = Bots[0];
-            c.ReplyToCommand($"COLOR {p.PlayerPawn.Value!.Render.ToArgb():X8} refs={Callbacks().Length} timers={Module.Timers.Count}");
+            var timers = Subscribers("OnPlayerSpawn").Length == 0 ? "unloaded" : Module.Timers.Count.ToString();
+            c.ReplyToCommand($"COLOR {p.PlayerPawn.Value!.Render.ToArgb():X8} refs={Callbacks().Length} timers={timers}");
         });
-        AddCommand("css_rainbow_start", "", (_, c) =>
+        AddServerCommand("css_rainbow_start", c =>
         {
             var p = Bots[0];
             Seed(p, true);
@@ -98,13 +109,15 @@ public class RainbowProbe : BasePlugin
             finally { p.Flags = flags; }
             c.ReplyToCommand("QUEUED");
         });
-        AddCommand("css_rainbow_action", "", (_, c) =>
+        AddServerCommand("css_rainbow_action", c =>
         {
             var p = Bots[0];
             switch (c.GetArg(1))
             {
                 case "off": Select(p, FeatureState.Disabled); break;
                 case "false": Seed(p, false); break;
+                case "invalid": Seed(p, "invalid"); break;
+                case "external": p.PlayerPawn.Value!.Render = System.Drawing.Color.Magenta; break;
                 case "disabled": Seed(p, true)[Key] = FeatureState.Disabled; break;
                 case "noaccess": Seed(p, true)[Key] = FeatureState.NoAccess; break;
                 case "block": Api.DisableAllFeatures(); break;
@@ -117,7 +130,7 @@ public class RainbowProbe : BasePlugin
             }
             c.ReplyToCommand("ACTION");
         });
-        AddCommand("css_rainbow_cycles", "", (_, c) =>
+        AddServerCommand("css_rainbow_cycles", c =>
         {
             var p = Bots[0];
             Seed(p, true);
@@ -128,7 +141,7 @@ public class RainbowProbe : BasePlugin
             }
             c.ReplyToCommand($"CYCLES refs={Callbacks().Length} timers={Module.Timers.Count}");
         });
-        AddCommand("css_rainbow_stale", "", (_, c) =>
+        AddServerCommand("css_rainbow_stale", c =>
         {
             var p = Bots[0];
             Seed(p, true);
@@ -141,7 +154,7 @@ public class RainbowProbe : BasePlugin
             c.ReplyToCommand($"STALE {pawn.Render.ToArgb():X8} refs={Callbacks().Length} timers={Module.Timers.Count}");
             Select(p, FeatureState.Disabled);
         });
-        AddCommand("css_rainbow_bench", "", (_, c) =>
+        AddServerCommand("css_rainbow_bench", c =>
         {
             var players = Bots.Take(6).ToArray();
             var dispatch = Spawn;
