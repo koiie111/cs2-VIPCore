@@ -22,4 +22,5 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet build VIPCore/modules/VIP_Healthshot -c Release -warnaserror
+      - run: dotnet build VIPCore/VIPCore -c Release
       - run: dotnet run --project VIPCore/tests/VIP_Healthshot.RuntimeTests -c Release -p:TreatWarningsAsErrors=true
