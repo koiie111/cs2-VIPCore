@@ -9,7 +9,7 @@ public class VIPFastReload : BasePlugin
 {
     public override string ModuleAuthor => "T3Marius";
     public override string ModuleName => "[VIP] FastReload";
-    public override string ModuleVersion => "1.0.0";
+    public override string ModuleVersion => "1.0.1";
 
     private IVipCoreApi? _api;
     private FastReload? _fastReloadFeature;
@@ -17,6 +17,8 @@ public class VIPFastReload : BasePlugin
 
     public override void OnAllPluginsLoaded(bool hotReload)
     {
+        if (_fastReloadFeature != null) return;
+
         _api = PluginCapability.Get();
         if (_api == null) return;
 
@@ -38,13 +40,16 @@ public class VIPFastReload : BasePlugin
 
         public FastReload(VIPFastReload vipFastReload, IVipCoreApi api) : base(api)
         {
+            api.OnPlayerSpawn -= OnPlayerSpawn;
+            api.PlayerLoaded -= OnPlayerLoaded;
+            api.PlayerRemoved -= OnPlayerRemoved;
+
             vipFastReload.RegisterEventHandler<EventWeaponReload>(OnWeaponReload);
         }
 
         private HookResult OnWeaponReload(EventWeaponReload @event, GameEventInfo info)
         {
             CCSPlayerController? player = @event.Userid;
-            CBasePlayerWeapon? activeWeapon = player?.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
             if (player == null) return HookResult.Continue;
 
             ApplyFastReload(player);
@@ -59,14 +64,15 @@ public class VIPFastReload : BasePlugin
             CBasePlayerWeapon? activeWeapon = player.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
             if (activeWeapon == null) return;
 
-            CCSWeaponBaseVData? weaponData = activeWeapon.As<CCSWeaponBase>()?.VData;
+            CBasePlayerWeaponVData? weaponData = activeWeapon.VData;
             if (weaponData == null) return;
 
-            if (activeWeapon.Clip1 < weaponData.MaxClip1)
-            {
-                activeWeapon.Clip1 = weaponData.MaxClip1;
-                Utilities.SetStateChanged(activeWeapon, "CBasePlayerWeapon", "m_iClip1");
-            }
+            int maxClip = weaponData.MaxClip1;
+            ref int clip = ref activeWeapon.Clip1;
+            if (clip >= maxClip) return;
+
+            clip = maxClip;
+            Utilities.SetStateChanged(activeWeapon, "CBasePlayerWeapon", "m_iClip1");
         }
     }
 }
