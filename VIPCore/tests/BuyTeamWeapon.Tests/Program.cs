@@ -86,7 +86,7 @@ foreach (var (command, entity, _, price) in catalog)
     Server.Drain();
     Buy();
     Check(player.Given == 1 && player.LastWeapon == entity && money.Account == 10000 - price, scenario);
-    Check(Utilities.LastSchema == "CCSPlayerController_InGameMoneyServices.m_iAccount", "HUD sync");
+    Check(Utilities.LastSchema == "CCSPlayerController.m_pInGameMoneyServices", "HUD sync");
 
     NoPurchase(price - 1, 1, "insufficient funds");
     money.Account = price;
@@ -163,7 +163,7 @@ void BuyMp9(BasePlugin plugin, CCSPlayerController buyer, int searches, string s
     Check(Utilities.GameRulesSearches == searches, $"{scenario}: search count");
     Check(buyer.Given == given + (message is null ? 1 : 0), $"{scenario}: inventory");
     Check(buyer.InGameMoneyServices.Account == balance - (message is null ? 1250 : 0), $"{scenario}: balance");
-    Check(Utilities.LastSchema == (message is null ? "CCSPlayerController_InGameMoneyServices.m_iAccount" : ""),
+    Check(Utilities.LastSchema == (message is null ? "CCSPlayerController.m_pInGameMoneyServices" : ""),
         $"{scenario}: HUD synchronization");
     Check(message is null ? buyer.Chat.Count == chatCount : buyer.Chat.Count == chatCount + 1 && buyer.Chat.Last() == message,
         $"{scenario}: purchase message");

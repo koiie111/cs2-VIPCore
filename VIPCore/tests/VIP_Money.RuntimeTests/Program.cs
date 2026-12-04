@@ -76,19 +76,18 @@ Check(Utilities.Searches == 0 && ConVar.Searches.Count == 0 && player.ServiceRea
 api.HasFeature = true;
 api.State = FeatureState.Enabled;
 
-foreach (var (value, start) in new (string, int)[]
+foreach (var (value, start, expected) in new (string, int, int)[]
 {
-    ("6000", 800), ("++6000", 800), ("++6000", 15000), ("6000", 6000), ("++0", 800),
-    ("  -50 ", 800), ("++ -50 ", 800), ("prefix++ +20 ++ignored", 800), ("22000", 800),
-    ("0", 800), ("++6000", 16000), ("++1", int.MaxValue)
+    ("6000", 800, 6000), ("++6000", 800, 6800), ("++6000", 15000, 16000),
+    ("6000", 6000, 6000), ("++0", 800, 800), ("  -50 ", 800, -50), ("++ -50 ", 800, 750),
+    ("prefix++ +20 ++ignored", 800, 820), ("22000", 800, 16000), ("0", 800, 0),
+    ("++6000", 16000, 16000), ("++2147483647", 800, 16000), ("++1", int.MaxValue, 16000),
+    ("++-2147483648", -50, int.MinValue)
 })
 {
     api.Value = value;
-    var expected = value.Contains("++", StringComparison.Ordinal)
-        ? unchecked(start + int.Parse(value.Split("++")[1]))
-        : int.Parse(value);
     var accountLookups = services.AccountLookups;
-    Spawn(start, Math.Min(16000, expected), value);
+    Spawn(start, expected, value);
     Check(services.AccountLookups == accountLookups + 1, "one Account lookup");
 }
 Check(Utilities.Searches == 1 && ConVar.Searches.Count == 3, "cached rules proxy and cvars");

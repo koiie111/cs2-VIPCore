@@ -18,7 +18,7 @@ namespace CounterStrikeSharp.API
 
         public static void SetStateChanged(CCSPlayerController player, string className, string fieldName)
         {
-            if (className != "CCSPlayerController_InGameMoneyServices" || fieldName != "m_iAccount")
+            if (className != "CCSPlayerController" || fieldName != "m_pInGameMoneyServices")
                 throw new InvalidOperationException("Unexpected network field");
             Notifications++;
         }

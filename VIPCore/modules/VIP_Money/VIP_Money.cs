@@ -156,11 +156,11 @@ public class Money : VipFeatureBase
 
         ref var account = ref moneyServices.Account;
         var current = account;
-        var requested = additive ? unchecked(current + amount) : amount;
-        var balance = Math.Min(requested, maxMoney.GetPrimitiveValue<int>());
+        var requested = additive ? (long)current + amount : amount;
+        var balance = (int)Math.Clamp(requested, int.MinValue, maxMoney.GetPrimitiveValue<int>());
         if (balance == current) return;
 
         account = balance;
-        Utilities.SetStateChanged(player, "CCSPlayerController_InGameMoneyServices", "m_iAccount");
+        Utilities.SetStateChanged(player, "CCSPlayerController", "m_pInGameMoneyServices");
     }
 }

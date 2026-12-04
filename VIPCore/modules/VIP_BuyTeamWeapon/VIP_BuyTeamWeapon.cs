@@ -11,7 +11,7 @@ public class VipBuyTeamWeapon : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] BuyTeamWeapon";
-    public override string ModuleVersion => "1.0.5";
+    public override string ModuleVersion => "1.0.6";
 
     private BuyTeamWeapon? _buyTeamWeapon;
     private IVipCoreApi? _api;
@@ -216,6 +216,6 @@ public class BuyTeamWeapon : VipFeatureBase
         }
 
         moneyServices.Account -= weapon.Price;
-        Utilities.SetStateChanged(player, "CCSPlayerController_InGameMoneyServices", "m_iAccount");
+        Utilities.SetStateChanged(player, "CCSPlayerController", "m_pInGameMoneyServices");
     }
 }
