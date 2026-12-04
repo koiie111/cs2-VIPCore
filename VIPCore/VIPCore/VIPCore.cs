@@ -158,28 +158,34 @@ public class VipCore : BasePlugin
                 foreach (var player in Utilities.GetPlayers()) RefreshVipStatus(player);
             VipApi.NotifyFeatureAvailabilityChanged();
         };
-        AddTimer(300.0f, () =>
-        {
-            foreach (var player in Utilities.GetPlayers()
-                         .Where(player => player.IsValid))
-            {
-                var authId = player.AuthorizedSteamID;
-                if (authId == null) continue;
-
-                Task.Run(() => Database.RemoveExpiredUsers(player, authId));
-
-                RefreshVipStatus(player);
-            }
-        }, TimerFlags.REPEAT);
+        AddTimer(300.0f, RefreshOnlineVipStatuses, TimerFlags.REPEAT);
     }
 
-    private void RefreshVipStatus(CCSPlayerController player)
+    private void RefreshOnlineVipStatuses()
     {
-        var wasVip = IsClientVip[player.Slot];
-        IsClientVip[player.Slot] = IsUserActiveVip(player);
+        var lostAccess = false;
+        foreach (var player in Utilities.GetPlayers())
+        {
+            if (!player.IsValid || player.AuthorizedSteamID is not { } authId) continue;
+
+            Task.Run(() => Database.RemoveExpiredUsers(player, authId));
+            lostAccess |= RefreshVipStatus(player);
+        }
+
+        // Temporary grants have no database row to trigger PlayerRemoved on expiry.
+        if (lostAccess) VipApi.NotifyFeatureAvailabilityChanged();
+    }
+
+    private bool RefreshVipStatus(CCSPlayerController player)
+    {
+        var slot = player.Slot;
+        var wasVip = IsClientVip[slot];
+        var isVip = IsUserActiveVip(player);
+        IsClientVip[slot] = isVip;
         // Authorization while css_vip_enable was off left modules without a PlayerLoaded event.
-        if (!wasVip && IsClientVip[player.Slot] && Users.TryGetValue(GetPlayerSteamId(player), out var user))
+        if (!wasVip && isVip && Users.TryGetValue(GetPlayerSteamId(player), out var user))
             VipApi.OnPlayerLoaded(player, user.group);
+        return wasVip && !isVip;
     }
 
     public async Task OnClientAuthorizedAsync(CCSPlayerController player, SteamID steamId)
