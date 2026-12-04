@@ -1,13 +1,18 @@
 using System.Globalization;
+using System.Reflection;
+using System.Text.Json;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Modules.Commands;
+using CounterStrikeSharp.API.Modules.Entities;
 using CounterStrikeSharp.API.Modules.Menu;
+using CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIP_SmokeColor;
 
@@ -18,9 +23,9 @@ public class VipSmokeColor : BasePlugin
     public override string ModuleVersion => "1.1.0";
 
     private readonly PluginCapability<IVipCoreApi> _capability = new("vipcore:core");
-    private IVipCoreApi? _api;
     private SmokeColor? _feature;
-    private bool _unloaded;
+    private Timer? _providerRetry;
+    private bool _stopped;
 
     public override void Load(bool hotReload)
     {
@@ -33,47 +38,70 @@ public class VipSmokeColor : BasePlugin
 
     private void Initialize()
     {
-        if (_unloaded || _api != null) return;
+        if (_stopped || _feature is not null) return;
 
+        IVipCoreApi? api = null;
         try
         {
-            _api = _capability.Get();
+            api = _capability.Get();
         }
         catch (KeyNotFoundException)
         {
+            // CounterStrikeSharp 1.0.376 throws when a capability has no provider.
+        }
+
+        if (api is null || string.IsNullOrEmpty(api.GetDatabaseConnectionString))
+        {
+            _providerRetry ??= AddTimer(5f, Initialize, TimerFlags.REPEAT);
             return;
         }
 
-        if (_api == null) return;
-        _api.OnCoreReady += RegisterFeature;
-        RegisterFeature();
+        StopProviderRetry();
+        if (api.GetAllRegisteredFeatures().Any(entry => entry.feature == SmokeColor.FeatureName))
+        {
+            Logger.LogWarning("Skipping SmokeColor registration because VIPCore already lists the feature");
+            return;
+        }
+
+        var feature = new SmokeColor(this, api);
+        try
+        {
+            api.RegisterFeature(feature, FeatureType.Selectable);
+            feature.Start();
+            _feature = feature;
+            Server.NextWorldUpdate(feature.RestorePlayers);
+        }
+        catch
+        {
+            feature.Stop();
+            api.UnRegisterFeature(feature);
+            throw;
+        }
     }
 
-    private void RegisterFeature()
+    private void StopProviderRetry()
     {
-        if (_api == null || _feature != null || string.IsNullOrEmpty(_api.GetDatabaseConnectionString)) return;
-
-        _feature = new SmokeColor(this, _api);
-        _api.RegisterFeature(_feature, FeatureType.Selectable);
-        Server.NextWorldUpdate(() => _feature?.RestorePlayers());
+        if (_providerRetry is null) return;
+        _providerRetry.Kill();
+        Timers.Remove(_providerRetry);
+        _providerRetry = null;
     }
 
     public override void Unload(bool hotReload)
     {
-        _unloaded = true;
-        if (_api == null) return;
+        _stopped = true;
+        StopProviderRetry();
+        if (_feature is not { } feature) return;
 
-        _api.OnCoreReady -= RegisterFeature;
-        if (_feature == null) return;
-
-        _feature.Stop();
-        _api.UnRegisterFeature(_feature);
         _feature = null;
+        feature.Stop();
+        feature.Api.UnRegisterFeature(feature);
     }
 }
 
 internal sealed class SmokeColor : VipFeatureBase
 {
+    internal const string FeatureName = "SmokeColor";
     private const int GroupColor = -1;
     private const int Off = -2;
 
@@ -102,20 +130,41 @@ internal sealed class SmokeColor : VipFeatureBase
     private readonly Dictionary<ulong, Task> _writes = new();
     private bool _stopped;
 
-    public override string Feature => "SmokeColor";
+    private EventInfo? _configReloaded;
+    private Dictionary<string, (int Red, int Green, int Blue)?>? _groupColors;
+
+    public override string Feature => FeatureName;
 
     public SmokeColor(VipSmokeColor plugin, IVipCoreApi api) : base(api)
     {
         _plugin = plugin;
         _store = new SmokeColorStore(api.GetDatabaseConnectionString);
-        plugin.RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
-        plugin.RegisterListener<Listeners.OnClientDisconnectPost>(slot => _sessions.Remove(slot));
-        plugin.RegisterListener<Listeners.OnMapEnd>(_sessions.Clear);
-        plugin.RegisterListener<Listeners.OnMapStart>(_ => Server.NextWorldUpdate(RestorePlayers));
     }
+
+    internal void Start()
+    {
+        _plugin.RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
+        _plugin.RegisterListener<Listeners.OnClientDisconnectPost>(OnDisconnect);
+        _plugin.RegisterListener<Listeners.OnMapEnd>(OnMapEnd);
+        _plugin.RegisterListener<Listeners.OnMapStart>(OnMapStart);
+
+        // The bundled VIP API reference predates IVipConfigReloadApi.
+        var reload = Api.GetType().GetEvent("ConfigReloaded");
+        if (reload?.EventHandlerType != typeof(Action)) return;
+
+        reload.AddEventHandler(Api, ClearGroupColors);
+        _configReloaded = reload;
+        _groupColors = new(StringComparer.Ordinal);
+    }
+
+    private void OnDisconnect(int slot) => _sessions.Remove(slot);
+    private void OnMapEnd() => _sessions.Clear();
+    private void OnMapStart(string _) => Server.NextWorldUpdate(RestorePlayers);
 
     internal void RestorePlayers()
     {
+        if (_stopped) return;
+
         foreach (var player in Utilities.GetPlayers())
             OnPlayerSpawn(player);
     }
@@ -126,6 +175,11 @@ internal sealed class SmokeColor : VipFeatureBase
         Api.OnPlayerSpawn -= OnPlayerSpawn;
         Api.PlayerLoaded -= OnPlayerLoaded;
         Api.PlayerRemoved -= OnPlayerRemoved;
+        _configReloaded?.RemoveEventHandler(Api, ClearGroupColors);
+        _plugin.RemoveListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
+        _plugin.RemoveListener<Listeners.OnClientDisconnectPost>(OnDisconnect);
+        _plugin.RemoveListener<Listeners.OnMapEnd>(OnMapEnd);
+        _plugin.RemoveListener<Listeners.OnMapStart>(OnMapStart);
         _sessions.Clear();
         _writes.Clear();
     }
@@ -146,11 +200,12 @@ internal sealed class SmokeColor : VipFeatureBase
 
     public override void OnSelectItem(CCSPlayerController player, FeatureState state)
     {
-        if (!CanUse(player)) return;
+        state = AccessibleState(player);
+        if (state == FeatureState.NoAccess) return;
 
         var session = GetSession(player);
         session.CustomUntil = 0;
-        var current = session.Loading ? Text("smoke.loading") : Describe(EffectiveChoice(player, session));
+        var current = session.Loading ? Text("smoke.loading") : Describe(EffectiveChoice(state, session));
         var menu = CreateMenu(Text("smoke.menu", current));
         menu.PostSelectAction = PostSelectAction.Close;
         foreach (var (name, color) in Presets)
@@ -202,9 +257,13 @@ internal sealed class SmokeColor : VipFeatureBase
                int.TryParse(input.AsSpan(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out color);
     }
 
-    private bool CanUse(CCSPlayerController player) =>
+    private bool CanUse(CCSPlayerController player) => AccessibleState(player) != FeatureState.NoAccess;
+
+    private FeatureState AccessibleState(CCSPlayerController player) =>
         !_stopped && player is { IsValid: true, IsBot: false, IsHLTV: false, AuthorizedSteamID: not null } &&
-        IsClientVip(player) && PlayerHasFeature(player) && GetPlayerFeatureState(player) != FeatureState.NoAccess;
+        IsClientVip(player) && PlayerHasFeature(player)
+            ? GetPlayerFeatureState(player)
+            : FeatureState.NoAccess;
 
     private bool MatchesSession(CCSPlayerController player, Session session) =>
         !_stopped && player.IsValid && player.AuthorizedSteamID?.SteamId64 == session.SteamId &&
@@ -306,8 +365,8 @@ internal sealed class SmokeColor : VipFeatureBase
         });
     }
 
-    private int EffectiveChoice(CCSPlayerController player, Session? session) =>
-        session?.Choice ?? (GetPlayerFeatureState(player) == FeatureState.Disabled ? Off : GroupColor);
+    private static int EffectiveChoice(FeatureState state, Session? session) =>
+        session?.Choice ?? (state == FeatureState.Disabled ? Off : GroupColor);
 
     private string Describe(int choice)
     {
@@ -324,53 +383,92 @@ internal sealed class SmokeColor : VipFeatureBase
     {
         if (entity.DesignerName != "smokegrenade_projectile") return;
 
-        var handle = new CHandle<CSmokeGrenadeProjectile>(entity.EntityHandle.Raw);
-        Server.NextFrame(() =>
-        {
-            if (_stopped || handle.Value is not { IsValid: true } grenade ||
-                grenade.Thrower.Value is not { IsValid: true } thrower ||
-                thrower.Controller.Value is not { IsValid: true } controller) return;
-
-            var player = new CCSPlayerController(controller.Handle);
-            if (!CanUse(player)) return;
-
-            _sessions.TryGetValue(player.Slot, out var session);
-            if (session != null && !MatchesSession(player, session))
-                session = null;
-
-            var choice = EffectiveChoice(player, session);
-            if (choice == Off) return;
-
-            if (choice == GroupColor)
-            {
-                ApplyGroupColor(player, grenade);
-                return;
-            }
-
-            grenade.SmokeColor.X = (choice >> 16) & 255;
-            grenade.SmokeColor.Y = (choice >> 8) & 255;
-            grenade.SmokeColor.Z = choice & 255;
-        });
+        QueueColorUpdate(entity.EntityHandle);
     }
 
-    private void ApplyGroupColor(CCSPlayerController player, CSmokeGrenadeProjectile grenade)
+    // Keep the capturing delegate out of the path taken by every other entity.
+    private void QueueColorUpdate(CEntityHandle handle) => Server.NextFrame(() => ApplyColor(handle));
+
+    private void ApplyColor(CEntityHandle handle)
     {
-        int[]? rgb;
-        try
+        if (_stopped || EntitySystem.GetEntityByHandle(handle) is not { } projectilePointer ||
+            projectilePointer == IntPtr.Zero)
+            return;
+
+        var projectile = new CSmokeGrenadeProjectile(projectilePointer);
+        if (projectile.Thrower.Value is not { } thrower ||
+            EntitySystem.GetEntityByHandle(thrower.Controller) is not { } controllerPointer ||
+            controllerPointer == IntPtr.Zero)
+            return;
+
+        var player = new CCSPlayerController(controllerPointer);
+        var state = AccessibleState(player);
+        if (state == FeatureState.NoAccess) return;
+
+        _sessions.TryGetValue(player.Slot, out var session);
+        if (session != null && !MatchesSession(player, session))
+            session = null;
+
+        // A stored choice supersedes the legacy disabled cookie. Honor a disable with no legacy cookie.
+        if (state == FeatureState.Disabled &&
+            GetPlayerCookie<int>(player.AuthorizedSteamID!.SteamId64, Feature) != (int)FeatureState.Disabled)
+            return;
+
+        var choice = EffectiveChoice(state, session);
+        if (choice == Off) return;
+
+        if (choice == GroupColor)
         {
-            rgb = GetFeatureValue<int[]>(player);
-        }
-        catch (System.Text.Json.JsonException)
-        {
+            if (GetColor(player) is not { } rgb) return;
+
+            var color = projectile.SmokeColor;
+            color.X = ResolveChannel(rgb.Red);
+            color.Y = ResolveChannel(rgb.Green);
+            color.Z = ResolveChannel(rgb.Blue);
             return;
         }
 
-        if (rgb is not { Length: >= 3 } ||
-            rgb[0] is < -1 or > 255 || rgb[1] is < -1 or > 255 || rgb[2] is < -1 or > 255) return;
+        var selectedColor = projectile.SmokeColor;
+        selectedColor.X = (choice >> 16) & 255;
+        selectedColor.Y = (choice >> 8) & 255;
+        selectedColor.Z = choice & 255;
+    }
 
-        grenade.SmokeColor.X = ResolveChannel(rgb[0]);
-        grenade.SmokeColor.Y = ResolveChannel(rgb[1]);
-        grenade.SmokeColor.Z = ResolveChannel(rgb[2]);
+    private void ClearGroupColors() => _groupColors?.Clear();
+
+    private (int Red, int Green, int Blue)? GetColor(CCSPlayerController controller)
+    {
+        if (_groupColors is not { } colors) return ReadColor(controller);
+
+        var group = GetClientVipGroup(controller);
+        if (colors.TryGetValue(group, out var rgb)) return rgb;
+
+        rgb = ReadColor(controller);
+        colors.Add(group, rgb);
+        return rgb;
+    }
+
+    private (int Red, int Green, int Blue)? ReadColor(CCSPlayerController controller)
+    {
+        try
+        {
+            var values = GetFeatureValue<int[]>(controller);
+            if (values is not { Length: >= 3 } ||
+                values[0] is < -1 or > 255 || values[1] is < -1 or > 255 || values[2] is < -1 or > 255)
+                return null;
+
+            return (values[0], values[1], values[2]);
+        }
+        catch (JsonException)
+        {
+            // VIPCore reports malformed JSON. Leave all channels at their engine defaults.
+            return null;
+        }
+        catch (InvalidCastException)
+        {
+            // Some cores can expose a non-JSON placeholder as a feature value.
+            return null;
+        }
     }
 
     private static float ResolveChannel(int value) => value == -1 ? Random.Shared.NextSingle() * 255f : value;
