@@ -9,22 +9,46 @@ var baseline = args.Contains("--baseline");
 var api = DispatchProxy.Create<IVipCoreApi, VipProbe>();
 var probe = (VipProbe)api;
 var unavailable = new VipVampirism();
-unavailable.OnAllPluginsLoaded(false);
-unavailable.Unload(false);
-Check(unavailable.Handlers.Count == 0, "missing capability");
+if (!baseline)
+{
+    unavailable.OnAllPluginsLoaded(false);
+    var pending = unavailable.Timers.Single();
+    pending.Fire();
+    unavailable.Unload(false);
+    Check(pending.Stopped && unavailable.Timers.Count == 0 && unavailable.Handlers.Count == 0, "unload while waiting");
+}
+PluginCapability<IVipCoreApi>.ProviderRegistered = true;
+var delayed = new VipVampirism();
+delayed.OnAllPluginsLoaded(false);
+Check(delayed.Handlers.Count == 0, "missing capability");
 
 PluginCapability<IVipCoreApi>.Provider = api;
 
 for (var cycle = 0; cycle < 3; cycle++)
 {
     var reload = cycle > 0;
-    var plugin = new VipVampirism();
+    var plugin = cycle == 0 ? delayed : new VipVampirism();
+    if (cycle == 0 && !baseline)
+    {
+        var timer = plugin.Timers.Single();
+        timer.Fire();
+        Check(timer.Stopped && plugin.Timers.Count == 0 && plugin.Handlers.Count == 1, "late provider");
+    }
     plugin.OnAllPluginsLoaded(reload);
     if (!baseline) plugin.OnAllPluginsLoaded(reload);
 
     Check(probe.Registered?.Feature == "Vampirism" && probe.Registrations == cycle + 1, "one registration");
     Check(probe.LifecycleSubscribers == (baseline ? (cycle + 1) * 3 : 0), "lifecycle subscribers");
     var hurt = plugin.Handlers.Single();
+    if (!baseline)
+    {
+        var owner = probe.Registered;
+        var duplicate = new VipVampirism();
+        duplicate.OnAllPluginsLoaded(true);
+        duplicate.Unload(true);
+        Check(duplicate.Handlers.Count == 0 && ReferenceEquals(probe.Registered, owner)
+            && probe.Registrations == cycle + 1 && probe.LifecycleSubscribers == 0, "occupied feature");
+    }
 
     Result Run(string label, EventPlayerHurt ev, CCSPlayerPawn? pawn, int health, int victimReads,
         int pawnReads, int writes, string[] apiReads, bool clamped = false)
@@ -132,6 +156,25 @@ for (var cycle = 0; cycle < 3; cycle++)
     if (cycle == 0) Console.WriteLine("ordinary: " + ordinary);
 }
 
+if (!baseline)
+{
+    var retry = new VipVampirism();
+    probe.FailRegistration = true;
+    try
+    {
+        retry.OnAllPluginsLoaded(true);
+        throw new Exception("registration failure was swallowed");
+    }
+    catch (InvalidOperationException ex) when (ex.Message == "registration interrupted") { }
+    Check(retry.Handlers.Count == 0 && probe.Registered is null && probe.LifecycleSubscribers == 0,
+        "interrupted registration left no callbacks");
+    probe.FailRegistration = false;
+    retry.OnAllPluginsLoaded(true);
+    Check(retry.Handlers.Count == 1 && probe.Registered != null, "retry after interrupted registration");
+    retry.Unload(true);
+    retry.DisposeHandlers();
+}
+
 Console.WriteLine("Vampirism runtime scenarios passed.");
 
 static void Check(bool success, string label)
@@ -150,6 +193,7 @@ public class VipProbe : DispatchProxy
     internal string Group = "default";
     internal List<string> Reads { get; } = [];
     internal VipFeatureBase? Registered;
+    internal bool FailRegistration;
     internal int Registrations, Unregistrations;
     private readonly Dictionary<string, Delegate?> _events = [];
     internal int LifecycleSubscribers => _events.Values.Sum(handler => handler?.GetInvocationList().Length ?? 0);
@@ -168,9 +212,13 @@ public class VipProbe : DispatchProxy
 
         switch (name)
         {
+            case "GetAllRegisteredFeatures":
+                return Registered is null ? Array.Empty<(string, object)>() : new[] { (Registered.Feature, (object)30) };
             case "RegisterFeature":
+                if (Registered is not null) return null;
                 Registered = (VipFeatureBase)args![0]!;
                 Registrations++;
+                if (FailRegistration) throw new InvalidOperationException("registration interrupted");
                 return null;
             case "UnRegisterFeature" when ReferenceEquals(Registered, args![0]):
                 Registered = null;

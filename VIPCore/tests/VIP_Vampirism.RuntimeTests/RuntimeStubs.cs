@@ -3,12 +3,16 @@ namespace CounterStrikeSharp.API.Core.Capabilities
     public sealed class PluginCapability<T>(string name) where T : class
     {
         internal static T? Provider { get; set; }
-        public T? Get() => name == "vipcore:core" ? Provider : null;
+        internal static bool ProviderRegistered { get; set; }
+        public T? Get() => ProviderRegistered && name == "vipcore:core"
+            ? Provider
+            : throw new KeyNotFoundException(name);
     }
 }
 
 namespace CounterStrikeSharp.API.Core
 {
+    using CounterStrikeSharp.API.Modules.Timers;
     public enum HookResult { Continue, Stop }
     public enum HookMode { Pre, Post }
     public sealed class GameEventInfo;
@@ -19,6 +23,14 @@ namespace CounterStrikeSharp.API.Core
         public abstract string ModuleName { get; }
         public abstract string ModuleVersion { get; }
         internal List<Func<EventPlayerHurt, GameEventInfo, HookResult>> Handlers { get; } = [];
+        public List<Timer> Timers { get; } = [];
+        protected Timer AddTimer(float interval, Action callback, TimerFlags flags)
+        {
+            if (interval <= 0 || flags != TimerFlags.REPEAT) throw new InvalidOperationException();
+            var timer = new Timer(callback);
+            Timers.Add(timer);
+            return timer;
+        }
 
         public virtual void OnAllPluginsLoaded(bool hotReload) { }
         public virtual void Unload(bool hotReload) { }
@@ -121,6 +133,17 @@ namespace CounterStrikeSharp.API.Core
         }
 
         internal void MarkHealthChanged() => StateChanges++;
+    }
+}
+
+namespace CounterStrikeSharp.API.Modules.Timers
+{
+    public enum TimerFlags { REPEAT }
+    public sealed class Timer(Action callback)
+    {
+        public bool Stopped { get; private set; }
+        public void Kill() => Stopped = true;
+        internal void Fire() { if (!Stopped) callback(); }
     }
 }
 

@@ -1,8 +1,10 @@
 ﻿using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Timers;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIP_Vampirism;
 
@@ -13,44 +15,80 @@ public class VipVampirism : BasePlugin
     public override string ModuleVersion => "v1.0.1";
 
     private Vampirism? _vampirism;
-    private IVipCoreApi? _api;
+    private Timer? _providerRetry;
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
 
-    public override void OnAllPluginsLoaded(bool hotReload)
+    public override void OnAllPluginsLoaded(bool hotReload) => TryRegister();
+
+    private void TryRegister()
     {
         if (_vampirism is not null) return;
 
-        _api = PluginCapability.Get();
-        if (_api == null) return;
+        IVipCoreApi? api = null;
+        try
+        {
+            api = PluginCapability.Get();
+        }
+        catch (KeyNotFoundException)
+        {
+            // CounterStrikeSharp 1.0.376 indexes the provider registry by capability name.
+        }
 
-        _vampirism = new Vampirism(this, _api);
-        _api.RegisterFeature(_vampirism);
+        if (api is null)
+        {
+            _providerRetry ??= AddTimer(5f, TryRegister, TimerFlags.REPEAT);
+            return;
+        }
+
+        StopProviderRetry();
+        if (api.GetAllRegisteredFeatures().Any(entry => entry.feature == Vampirism.FeatureName)) return;
+
+        var feature = new Vampirism(api);
+        try
+        {
+            api.RegisterFeature(feature);
+            RegisterEventHandler<EventPlayerHurt>(feature.OnPlayerHurt, HookMode.Post);
+            _vampirism = feature;
+        }
+        catch
+        {
+            api.UnRegisterFeature(feature);
+            throw;
+        }
     }
 
     public override void Unload(bool hotReload)
     {
-        if (_vampirism is null) return;
+        StopProviderRetry();
+        if (_vampirism is not { } feature) return;
 
-        _api?.UnRegisterFeature(_vampirism);
+        feature.Api.UnRegisterFeature(feature);
         _vampirism = null;
+    }
+
+    private void StopProviderRetry()
+    {
+        if (_providerRetry is null) return;
+        _providerRetry.Kill();
+        Timers.Remove(_providerRetry);
+        _providerRetry = null;
     }
 }
 
 public class Vampirism : VipFeatureBase
 {
-    public override string Feature => "Vampirism";
+    internal const string FeatureName = "Vampirism";
+    public override string Feature => FeatureName;
 
-    public Vampirism(VipVampirism vipVampirism, IVipCoreApi api) : base(api)
+    public Vampirism(IVipCoreApi api) : base(api)
     {
         // Vampirism only reacts to player_hurt. VipFeatureBase subscribes even without overrides.
         api.OnPlayerSpawn -= OnPlayerSpawn;
         api.PlayerLoaded -= OnPlayerLoaded;
         api.PlayerRemoved -= OnPlayerRemoved;
-
-        vipVampirism.RegisterEventHandler<EventPlayerHurt>(OnPlayerHurt, HookMode.Post);
     }
 
-    private HookResult OnPlayerHurt(EventPlayerHurt @event, GameEventInfo _)
+    internal HookResult OnPlayerHurt(EventPlayerHurt @event, GameEventInfo _)
     {
         var attacker = @event.Attacker;
         if (attacker is null || !attacker.IsValid || !IsClientVip(attacker))
