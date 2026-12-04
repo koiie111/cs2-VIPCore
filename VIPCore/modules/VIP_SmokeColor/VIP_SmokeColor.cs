@@ -4,8 +4,11 @@ using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Modules.Entities;
+using CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API.Modules.Utils;
+using Microsoft.Extensions.Logging;
 using VipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIP_SmokeColor;
 
@@ -17,6 +20,7 @@ public class VipSmokeColor : BasePlugin
 
     private readonly PluginCapability<IVipCoreApi> _capability = new("vipcore:core");
     private SmokeColor? _feature;
+    private Timer? _providerRetry;
     private bool _stopped;
 
     public override void Load(bool hotReload) => Server.NextWorldUpdate(Initialize);
@@ -27,7 +31,7 @@ public class VipSmokeColor : BasePlugin
     {
         if (_stopped || _feature is not null) return;
 
-        IVipCoreApi? api;
+        IVipCoreApi? api = null;
         try
         {
             api = _capability.Get();
@@ -35,11 +39,20 @@ public class VipSmokeColor : BasePlugin
         catch (KeyNotFoundException)
         {
             // CounterStrikeSharp 1.0.376 throws when a capability has no provider.
+        }
+
+        if (api is null)
+        {
+            _providerRetry ??= AddTimer(5f, Initialize, TimerFlags.REPEAT);
             return;
         }
 
-        if (api is null || api.GetAllRegisteredFeatures().Any(entry => entry.feature == SmokeColor.FeatureName))
+        StopProviderRetry();
+        if (api.GetAllRegisteredFeatures().Any(entry => entry.feature == SmokeColor.FeatureName))
+        {
+            Logger.LogWarning("Skipping SmokeColor registration because VIPCore already lists the feature");
             return;
+        }
 
         var feature = new SmokeColor(this, api);
         try
@@ -56,9 +69,18 @@ public class VipSmokeColor : BasePlugin
         }
     }
 
+    private void StopProviderRetry()
+    {
+        if (_providerRetry is null) return;
+        _providerRetry.Kill();
+        Timers.Remove(_providerRetry);
+        _providerRetry = null;
+    }
+
     public override void Unload(bool hotReload)
     {
         _stopped = true;
+        StopProviderRetry();
         if (_feature is not { } feature) return;
 
         _feature = null;
