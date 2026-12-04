@@ -10,8 +10,9 @@ var cases = new (string Name, Action Run)[]
     ("Core disabled while spawn is pending", CoreDisabled),
     ("Idempotent initialization and duplicate copy", Ownership),
     ("Missing provider and partial registration", InitializationFailure),
+    ("Late provider and unload during retry", LateProvider),
     ("Access, feature states and removal", Access),
-    ("Nonpositive values and invalid pawn", NoPawn),
+    ("Nonpositive values, invalid pawn and delayed death", NoPawn),
     ("Exact health, maximum and network update", Grant),
     ("Pending spawn uses current settings", LiveSettings),
 };
@@ -48,11 +49,13 @@ static void Reload()
         Check(api.SpawnEntries == before, "Unloaded module still receives pending spawns.");
         plugin.Unload(true);
         plugin = Load(api, true);
+        pawn.Health = 1;
         pending();
         Check(api.SpawnEntries == before + 1, "Reload must leave exactly one Health callback.");
     }
     plugin.Unload(false);
-    Check(otherCalls == 6 && pawn.Notifications == 3 && api.SpawnSubscribers == 1,
+    Check(otherCalls == 6 && pawn.Notifications.SequenceEqual(Enumerable.Repeat("m_iHealth", 3)) &&
+          api.SpawnSubscribers == 1,
         "Expected three grants and an intact unrelated subscriber.");
 }
 
@@ -78,8 +81,10 @@ static void Ownership()
         "The original copy must retain sole ownership of Health.");
     Check(api.LoadedSubscribers == 0 && api.RemovedSubscribers == 0, "Unused lifecycle subscribers remain.");
     var player = NewPlayer(out var pawn);
+    pawn.Health = 1;
     api.PlayerSpawn(player);
-    Check(pawn.Notifications == 1, "The original copy must still grant HP.");
+    Check(pawn.Health == 100 && pawn.Notifications.SequenceEqual(["m_iHealth"]),
+        "The original copy must still grant HP.");
 }
 
 static void InitializationFailure()
@@ -90,7 +95,6 @@ static void InitializationFailure()
     plugin.OnAllPluginsLoaded(false);
     providers["vipcore:core"] = () => null;
     plugin.OnAllPluginsLoaded(true);
-    plugin.Unload(false);
 
     var api = new TestApi { FailRegistration = true };
     providers["vipcore:core"] = () => api;
@@ -105,10 +109,32 @@ static void InitializationFailure()
 
     Check(api.SpawnSubscribers == 0 && api.LoadedSubscribers == 0 && api.RemovedSubscribers == 0 &&
           api.Registered == null && api.Removals == 1, "Partial registration leaked state.");
-    plugin.Unload(false);
     api.FailRegistration = false;
     plugin.OnAllPluginsLoaded(true);
     Check(api.Registrations == 2 && api.SpawnSubscribers == 1, "Retry did not register exactly once.");
+}
+
+static void LateProvider()
+{
+    var providers = PluginCapability<IVipCoreApi>.Providers;
+    providers.Clear();
+    var waiting = new VipHealth();
+    var removed = new VipHealth();
+    waiting.OnAllPluginsLoaded(false);
+    removed.OnAllPluginsLoaded(false);
+    var retry = waiting.Timers.Single();
+    var cancelled = removed.Timers.Single();
+    retry.Fire();
+    Check(waiting.Timers.Single() == retry, "A missing provider must use just one timer.");
+    removed.Unload(true);
+    var api = new TestApi();
+    providers["vipcore:core"] = () => api;
+    cancelled.Fire();
+    Check(cancelled.Stopped && removed.Timers.Count == 0 && api.Registrations == 0,
+        "A callback queued before unload must not register the removed copy.");
+    retry.Fire();
+    Check(retry.Stopped && waiting.Timers.Count == 0 && api.Registrations == 1 &&
+          api.SpawnSubscribers == 1, "Late VIPCore must register Health and stop the retry.");
 }
 
 static void Access()
@@ -150,25 +176,36 @@ static void NoPawn()
     player.PlayerPawn.Pawn = pawn;
     pawn.IsValid = false;
     api.PlayerSpawn(player);
-    Check(player.PlayerPawn.Reads == 2 && pawn.HealthWrites == 0 && pawn.MaxHealthWrites == 0 &&
-          pawn.Notifications == 0, "Missing or invalid pawn must not receive writes.");
+    Check(player.PlayerPawn.Reads == 2 && pawn.Health == 100 && pawn.MaxHealth == 100 &&
+          pawn.Notifications.Count == 0, "Missing or invalid pawn must not receive the grant.");
+
+    api.Value = 137;
+    pawn.IsValid = true;
+    pawn.LifeState = (byte)LifeState_t.LIFE_DEAD;
+    pawn.Health = 0;
+    api.PlayerSpawn(player);
+    Check(player.PlayerPawn.Reads == 3 && pawn.Health == 0 && pawn.MaxHealth == 100 &&
+          pawn.Notifications.Count == 0, "A dead pawn must not receive the delayed grant.");
 }
 
 static void Grant()
 {
     var api = new TestApi();
     Load(api);
-    foreach (var value in new[] { 75, 100, 103, 105 })
+    foreach (var (hp, max, value) in new[] { (100, 100, 75), (5, 100, 100), (103, 100, 103), (105, 105, 105) })
     {
         var player = NewPlayer(out var pawn);
-        pawn.Health = value;
-        pawn.MaxHealth = 101;
+        pawn.Health = hp;
+        pawn.MaxHealth = max;
         var before = api.ValueReads;
         api.Value = value;
         api.PlayerSpawn(player);
         Check(pawn.Health == value && pawn.MaxHealth == value, $"Expected {value} HP and maximum.");
-        Check(pawn.HealthWrites == 2 && pawn.MaxHealthWrites == 2 && pawn.Notifications == 1 &&
-              player.PlayerPawn.Reads == 1 && api.ValueReads == before + 1, "Expected exactly one grant.");
+        var expected = new List<string>();
+        if (hp != value) expected.Add("m_iHealth");
+        if (max != value) expected.Add("m_iMaxHealth");
+        Check(pawn.Notifications.Order().SequenceEqual(expected.Order()) &&
+              player.PlayerPawn.Reads == 1 && api.ValueReads == before + 1, "Incorrect network updates.");
     }
 }
 
@@ -181,7 +218,7 @@ static void LiveSettings()
     api.Value = 105;
     api.State = FeatureState.Enabled;
     pending();
-    Check(pawn.Health == 105 && pawn.MaxHealth == 105 && pawn.Notifications == 1,
+    Check(pawn.Health == 105 && pawn.MaxHealth == 105 && pawn.Notifications.Count == 2,
         "Pending spawn must use the current value and toggle.");
 }
 
@@ -202,8 +239,8 @@ static CCSPlayerController NewPlayer(out CCSPlayerPawn pawn)
 }
 
 static void CheckUntouched(CCSPlayerController player, CCSPlayerPawn pawn) =>
-    Check(player.PlayerPawn.Reads == 0 && pawn.HealthWrites == 0 && pawn.MaxHealthWrites == 0 &&
-          pawn.Notifications == 0, "Rejected grant accessed or modified the pawn.");
+    Check(player.PlayerPawn.Reads == 0 && pawn.Health == 100 && pawn.MaxHealth == 100 &&
+          pawn.Notifications.Count == 0, "Rejected grant accessed or modified the pawn.");
 
 static void Check(bool condition, string message)
 {

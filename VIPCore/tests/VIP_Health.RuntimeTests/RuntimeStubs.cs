@@ -1,11 +1,20 @@
 using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Timers;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace CounterStrikeSharp.API.Core
 {
     public abstract class BasePlugin
     {
+        public readonly List<Timer> Timers = [];
+        public Timer AddTimer(float interval, Action callback, TimerFlags flags)
+        {
+            var timer = new Timer(callback);
+            Timers.Add(timer);
+            return timer;
+        }
         public abstract string ModuleAuthor { get; }
         public abstract string ModuleName { get; }
         public abstract string ModuleVersion { get; }
@@ -32,25 +41,17 @@ namespace CounterStrikeSharp.API.Core
         }
     }
 
+    public enum LifeState_t { LIFE_ALIVE, LIFE_DEAD }
+
     public sealed class CCSPlayerPawn
     {
         private int _health = 100;
         private int _maxHealth = 100;
         public bool IsValid { get; set; } = true;
-        public int HealthWrites { get; private set; }
-        public int MaxHealthWrites { get; private set; }
-        public int Notifications { get; set; }
-        public int Health
-        {
-            get => _health;
-            set { HealthWrites++; _health = value; }
-        }
-
-        public int MaxHealth
-        {
-            get => _maxHealth;
-            set { MaxHealthWrites++; _maxHealth = value; }
-        }
+        public byte LifeState { get; set; }
+        public List<string> Notifications { get; } = [];
+        public ref int Health => ref _health;
+        public ref int MaxHealth => ref _maxHealth;
     }
 }
 
@@ -60,14 +61,23 @@ namespace CounterStrikeSharp.API
     {
         public static void SetStateChanged(CCSPlayerPawn pawn, string className, string fieldName)
         {
-            if (!pawn.IsValid || className != "CBaseEntity" || fieldName != "m_iHealth")
+            if (!pawn.IsValid || className != "CBaseEntity" || fieldName is not ("m_iHealth" or "m_iMaxHealth"))
                 throw new InvalidOperationException("Unexpected network update.");
-            pawn.Notifications++;
+            pawn.Notifications.Add(fieldName);
         }
     }
 }
 
-namespace CounterStrikeSharp.API.Modules.Memory { }
+namespace CounterStrikeSharp.API.Modules.Timers
+{
+    public enum TimerFlags { REPEAT }
+    public sealed class Timer(Action callback)
+    {
+        public bool Stopped { get; private set; }
+        public void Kill() => Stopped = true;
+        public void Fire() => callback();
+    }
+}
 
 namespace CounterStrikeSharp.API.Core.Capabilities
 {

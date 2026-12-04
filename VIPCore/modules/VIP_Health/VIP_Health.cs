@@ -1,7 +1,9 @@
 ﻿using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Timers;
 using VipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIP_Health;
 
@@ -13,10 +15,14 @@ public class VipHealth : BasePlugin
 
     private readonly PluginCapability<IVipCoreApi> _capability = new("vipcore:core");
     private Health? _health;
+    private Timer? _providerRetry;
+    private bool _unloaded;
 
-    public override void OnAllPluginsLoaded(bool hotReload)
+    public override void OnAllPluginsLoaded(bool hotReload) => TryRegister();
+
+    private void TryRegister()
     {
-        if (_health != null) return;
+        if (_unloaded || _health != null) return;
 
         IVipCoreApi? api;
         try
@@ -26,10 +32,16 @@ public class VipHealth : BasePlugin
         catch (KeyNotFoundException)
         {
             // CounterStrikeSharp throws when VIPCore did not register a provider.
+            api = null;
+        }
+
+        if (api == null)
+        {
+            _providerRetry ??= AddTimer(5f, TryRegister, TimerFlags.REPEAT);
             return;
         }
 
-        if (api == null) return;
+        StopProviderRetry();
 
         // The base constructor subscribes before the core can reject a duplicate key.
         if (api.GetAllRegisteredFeatures().Any(entry => entry.feature == Health.FeatureName)) return;
@@ -49,10 +61,20 @@ public class VipHealth : BasePlugin
 
     public override void Unload(bool hotReload)
     {
+        _unloaded = true;
+        StopProviderRetry();
         if (_health is not { } health) return;
 
         _health = null;
         UnregisterHealth(health);
+    }
+
+    private void StopProviderRetry()
+    {
+        if (_providerRetry == null) return;
+        _providerRetry.Kill();
+        Timers.Remove(_providerRetry);
+        _providerRetry = null;
     }
 
     private static void UnregisterHealth(Health health)
@@ -84,10 +106,20 @@ public class Health : VipFeatureBase
         if (healthValue <= 0) return;
 
         var pawn = player.PlayerPawn.Value;
-        if (pawn is not { IsValid: true }) return;
+        if (pawn is not { IsValid: true, LifeState: (byte)LifeState_t.LIFE_ALIVE }) return;
 
-        pawn.Health = healthValue;
-        pawn.MaxHealth = healthValue;
-        Utilities.SetStateChanged(pawn, "CBaseEntity", "m_iHealth");
+        ref var maxHealth = ref pawn.MaxHealth;
+        if (maxHealth != healthValue)
+        {
+            maxHealth = healthValue;
+            Utilities.SetStateChanged(pawn, "CBaseEntity", "m_iMaxHealth");
+        }
+
+        ref var health = ref pawn.Health;
+        if (health != healthValue)
+        {
+            health = healthValue;
+            Utilities.SetStateChanged(pawn, "CBaseEntity", "m_iHealth");
+        }
     }
 }
