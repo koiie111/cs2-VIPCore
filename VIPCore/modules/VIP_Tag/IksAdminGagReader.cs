@@ -51,7 +51,9 @@ public sealed class IksAdminGagReader
         return null;
     }
 
-    public bool IsGaggedOrSilenced(CCSPlayerController player)
+    public bool IsGaggedOrSilenced(CCSPlayerController player) => GetGagStatus(player) == true;
+
+    internal bool? GetGagStatus(CCSPlayerController player)
     {
         try
         {
@@ -66,7 +68,7 @@ public sealed class IksAdminGagReader
         }
         catch (Exception)
         {
-            // Keep other moderation backends available if Iks_Admin fails.
+            return null;
         }
 
         return false;

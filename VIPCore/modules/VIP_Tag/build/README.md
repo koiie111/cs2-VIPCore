@@ -35,6 +35,11 @@ automatically at load (any/all of these):
 - Iks_Admin (via its `iksadmin:core` capability),
 - CS2-AdminPlus (via its `communication_data.json`).
 
+On the 4ill SimpleAdmin build, Tag uses the provider's chat guard for session readiness and both
+penalty time modes. With older SimpleAdmin builds, pending gag or silence records leave the
+line to SimpleAdmin's normal chat handling. After live-loading or replacing a moderation
+provider, reload Tag so it binds to the installed providers.
+
 A gagged or silenced player sends nothing through the tag. If none of these admin plugins is
 installed, a warning is logged and gag/silence is not enforced for the chat tag.
 
@@ -92,13 +97,15 @@ Add `"TagMessageColor": "Р¦РІРµС‚ СЃРѕРѕР±С‰РµРЅРёР�
 
 # Updating a live server
 
-This release has a distinct assembly identity, `VIP_Tag_4ill_1_3_1`, for hosts whose .NET loader
+This release has a distinct assembly identity, `VIP_Tag_4ill_1_3_2`, for hosts whose .NET loader
 retains the previous `VIP_Tag` assembly. The build emits both the conventional `VIP_Tag.dll`
 auto-load entry point and the release-specific DLL. They contain the same module; only load one.
 
-When updating live, unload the old Tag plugin by its numeric ID, install the package, reload the
-VIPCore config, and load `plugins/VIP_Tag/VIP_Tag_4ill_1_3_1.dll`. Run `css_vip_reload` after the
-swap too: VIPCore's `UnRegisterFeature` removes old feature values from its in-memory config.
+When updating live, use `css_plugins list` and unload the old Tag plugin by its numeric ID.
+Install the files from this package's plugin directory. On legacy VIPCore, run `css_vip_reload`
+before loading the new module to restore the values removed during unregister. Current VIPCore
+preserves these values. Load `css_plugins load plugins/VIP_Tag/VIP_Tag_4ill_1_3_2.dll` and confirm
+one `[VIP] Tag` at version `1.3.2-4ill` in the plugin list.
 After a process restart, the usual `VIP_Tag/VIP_Tag.dll` entry point is auto-loaded; the extra
 release DLL is not a second auto-load entry point. Future hot releases must use a new release identity.
 

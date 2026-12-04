@@ -2,6 +2,7 @@ using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Utils;
+using CS2_SimpleAdminApi;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
 
@@ -27,8 +28,14 @@ namespace CounterStrikeSharp.API
         public static readonly CCSPlayerController?[] Slots = new CCSPlayerController?[64];
         public static int Dirty;
         public static CCSPlayerController? GetPlayerFromSlot(int slot) => Slots[slot];
-        public static List<CCSPlayerController> GetPlayers() => Slots.OfType<CCSPlayerController>()
-            .Where(p => p.IsValid && p.Connected == PlayerConnectedState.Connected).ToList();
+        public static List<CCSPlayerController> GetPlayers()
+        {
+            var players = new List<CCSPlayerController>();
+            for (var slot = 0; slot < Server.MaxPlayers; slot++)
+                if (GetPlayerFromSlot(slot) is { IsValid: true, Connected: PlayerConnectedState.Connected } player)
+                    players.Add(player);
+            return players;
+        }
         public static void SetStateChanged(CCSPlayerController player, string type, string field) => Dirty++;
     }
 }
@@ -72,6 +79,7 @@ namespace CounterStrikeSharp.API.Core
         public PlayerConnectedState Connected { get; set; }
         public ulong SteamID { get; init; }
         public nint Handle => (nint)SteamID;
+        public int Slot => (int)SteamID - 1;
         public SteamIdentity? AuthorizedSteamID { get; set; }
         public string PlayerName { get; init; } = "Тестер";
         public string Group { get; set; } = "PREMIUM";
@@ -148,6 +156,26 @@ namespace Microsoft.Extensions.Logging
     {
         public static void LogInformation(this object logger, string message, params object[] args) { }
         public static void LogWarning(this object logger, string message) { }
+    }
+}
+namespace CS2_SimpleAdmin.Infrastructure
+{
+    internal static class ChatGuard
+    {
+        internal static bool MayPublish(CCSPlayerController player)
+        {
+            var admin = (SimpleAdmin)ICS2_SimpleAdminApi.PluginCapability.Get();
+            return admin.LastAllowed = admin.Ready && !IsActive(PenaltyType.Gag) && !IsActive(PenaltyType.Silence);
+
+            bool IsActive(PenaltyType type)
+            {
+                if (!admin.Status.TryGetValue(type, out var penalties)) return false;
+                foreach (var penalty in penalties)
+                    if (penalty.Duration == 0 || (admin.OnlineTime ? !penalty.Passed : penalty.EndDateTime > DateTime.UtcNow))
+                        return true;
+                return false;
+            }
+        }
     }
 }
 namespace CS2_SimpleAdminApi

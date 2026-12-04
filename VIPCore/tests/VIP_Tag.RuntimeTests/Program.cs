@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
@@ -26,16 +27,17 @@ try
     Utilities.Slots[1] = peer;
     Utilities.Slots[2] = opponent;
     var file = Path.Combine(root, "addons", "counterstrikesharp", "plugins", "AdminPlus", "communication_data.json");
-    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
     var timestamp = DateTime.UtcNow.AddMinutes(-1);
     void WriteFile(string text, bool preserveTimestamp = false)
     {
         if (!preserveTimestamp) timestamp = timestamp.AddSeconds(1);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         File.WriteAllText(file, text);
         File.SetLastWriteTimeUtc(file, timestamp);
     }
 
-    if (!baseline && !benchmark) WriteFile("[]");
+    // Installed AdminPlus may create its first data file after Tag registers.
+    if (!baseline && !benchmark) Directory.CreateDirectory(Path.GetDirectoryName(file)!);
 
     var plugin = new VIPTag { ModuleDirectory = root };
     if (!baseline && !benchmark)
@@ -60,11 +62,23 @@ try
     Server.Drain();
     Check(plugin.Commands.Count == 2 && core.Features.Count == 3, "one registration");
     Check(Server.Reloads == (baseline ? 3 : 0), "online state recovery on current core");
+    if (!baseline) core.Reload();
 
     var global = new CommandInfo(" привет");
     var trigger = new CommandInfo("  ::команда");
     HookResult Say(bool team = false, CommandInfo? text = null) =>
         plugin.Commands[team ? "say_team" : "say"](player, text ?? global);
+    if (!baseline && !benchmark)
+    {
+        Check(Say() == HookResult.Continue && Server.Broadcast == null, "pending AdminPlus file uses native chat");
+        WriteFile("[]");
+        Check(Say() == HookResult.Handled, "late AdminPlus file");
+        WriteFile("[broken");
+        Server.Broadcast = null;
+        Check(Say(true) == HookResult.Continue && player.Chat == null, "unreadable AdminPlus defers to native team chat");
+        WriteFile("[]", preserveTimestamp: true);
+        core.Reload();
+    }
     core.SetPlayerCookie(1, "4ill_tag_color", "teamcolor");
     core.SetPlayerCookie(1, "4ill_tag_message_color", "blue");
     var expected = $" {ChatColors.Gold}[P] {ChatColors.Gold}Тестер{ChatColors.Default}: {ChatColors.Blue} привет";
@@ -125,9 +139,9 @@ try
         "same-group reload and removed palette value");
 
     core.Spawn(player);
-    Check(player.Clan == "P" && player.ClanWrites == 1 && Utilities.Dirty == 1, "first spawn");
+    Check(player.Clan == "P" && player.ClanWrites == 1, "first spawn");
     core.Spawn(player);
-    Check(player.ClanWrites == (baseline ? 2 : 1) && Utilities.Dirty == player.ClanWrites, "unchanged spawn");
+    Check(player.ClanWrites == (baseline ? 2 : 1), "unchanged spawn");
     player.Clan = "external";
     core.Spawn(player);
     Check(player.Clan == "P", "restore externally changed clan");
@@ -137,11 +151,44 @@ try
     core.State = FeatureState.Enabled;
     core.Spawn(player);
 
+    if (!baseline && !benchmark)
+    {
+        var dirty = Utilities.Dirty;
+        core.Spawn(player);
+        Check(dirty == Utilities.Dirty, "no dirty mark on unchanged spawn");
+        core.GlobalEnabled = false;
+        core.NotifyAvailability();
+        Server.Drain();
+        Check(player.Clan == "" && Say() == HookResult.Continue, "disable core with VIP record present");
+        menu.Options["По умолчанию"](player, null);
+        Check(core.GetPlayerCookie<string>(1, "4ill_tag_color") == "teamcolor", "disabled core ignores old menu");
+        core.GlobalEnabled = true;
+        core.NotifyAvailability();
+        Server.Drain();
+        Check(player.Clan == "P", "reenable without respawn");
+        core.Remove(player);
+        Check(player.Clan == "", "VIP removal before core deletes the record");
+        core.LoadPlayer(player);
+        player.Clan = "other plugin";
+        core.Remove(player);
+        Check(player.Clan == "other plugin", "removal preserves another plugin's clan");
+        core.LoadPlayer(player);
+        simple.Ready = false;
+        Server.Broadcast = null;
+        Check(Say() == HookResult.Handled && Server.Broadcast == null, "pending moderation session");
+        simple.Ready = true;
+        simple.OnlineTime = true;
+        simple.Status[PenaltyType.Gag] = [(DateTime.UtcNow.AddDays(-1), 5, false)];
+        Check(Say(true) == HookResult.Handled && !simple.LastAllowed, "unspent online-time gag");
+        simple.OnlineTime = false;
+        simple.Status.Clear();
+    }
+
     simple.Status[PenaltyType.Mute] = [(DateTime.MinValue, 0, false)];
     Check(Say() == HookResult.Handled && Server.Broadcast != null, "voice mute");
     foreach (var type in new[] { PenaltyType.Gag, PenaltyType.Silence })
     {
-        simple.Status[type] = [(DateTime.UtcNow.AddMinutes(-1), 1, false), (DateTime.MinValue, 0, true)];
+        simple.Status[type] = [(DateTime.UtcNow.AddMinutes(-1), 1, false), (DateTime.MinValue, 1, true)];
         Server.Broadcast = null;
         Check(Say() == HookResult.Handled && Server.Broadcast != null, "expired or passed penalty");
         simple.Status[type] = [(DateTime.MinValue, 0, false)];
@@ -231,6 +278,9 @@ try
     Check(core.Features.Count == 0 && core.Subscribers == 0, "detach events");
     if (!baseline)
     {
+        menu.Options["По умолчанию"](player, null);
+        Check(core.GetPlayerCookie<string>(1, "4ill_tag_color") == "teamcolor", "unloaded palette ignores old menu");
+        Check(core.ConfigSubscribers == 0, "detach config and availability events");
         var legacy = new Core { State = FeatureState.NoAccess };
         PluginCapability<IVipCoreApi>.Providers["vipcore:core"] = legacy;
         PluginCapability<ICS2_SimpleAdminApi>.Providers.Clear();
@@ -251,6 +301,23 @@ try
         Check(say(player, global) == HookResult.Continue, "empty tag continues");
         legacyPlugin.Unload(true);
         Check(legacy.Subscribers == 0, "legacy unload");
+
+        var oldAdmin = DispatchProxy.Create<ICS2_SimpleAdminApi, LegacyAdminProxy>();
+        PluginCapability<ICS2_SimpleAdminApi>.Providers["simpleadmin:api"] = oldAdmin;
+        var proxy = (LegacyAdminProxy)(object)oldAdmin;
+        legacy.Premium = new Core().Premium;
+        var oldAdminPlugin = new VIPTag { ModuleDirectory = root + "-no-admin" };
+        oldAdminPlugin.OnAllPluginsLoaded(false);
+        say = oldAdminPlugin.Commands["say"];
+        Server.Broadcast = null;
+        Check(say(player, global) == HookResult.Handled && Server.Broadcast != null, "legacy moderation plain chat");
+        proxy.Status[PenaltyType.Gag] = [(DateTime.MinValue, 5, false)];
+        Server.Broadcast = null;
+        Check(say(player, global) == HookResult.Continue && Server.Broadcast == null, "legacy moderation owns timed gag");
+        proxy.Throws = true;
+        Check(say(player, global) == HookResult.Continue && Server.Broadcast == null, "moderation read failed");
+        oldAdminPlugin.Unload(true);
+        Server.Drain();
     }
 
     Console.WriteLine("PASS");
@@ -306,14 +373,17 @@ public class Core : IVipCoreApi
     public TestMenu? Menu;
     public int Reads;
     public bool Disabled;
+    public bool GlobalEnabled = true;
+    public void Remove(CCSPlayerController player) => PlayerRemoved?.Invoke(player, player.Group);
+    public void LoadPlayer(CCSPlayerController player) => PlayerLoaded?.Invoke(player, player.Group);
     public FeatureState State = FeatureState.Enabled;
     public string Premium = """{"ScoreboardTag":"P","ChatTag":"[P]","ColorTag":"green","NameColor":"green","MessageColor":"grey"}""";
     public string TagPalette = """["teamcolor","red","teamcolor"]""";
     public void RegisterFeature(VipFeatureBase feature, FeatureType type) => Features.Add(feature.Feature, feature);
     public void UnRegisterFeature(VipFeatureBase feature) => Features.Remove(feature.Feature);
-    public bool IsClientVip(CCSPlayerController player) => player.Group != "GUEST";
+    public bool IsClientVip(CCSPlayerController player) => GlobalEnabled && player.Group != "GUEST";
     public bool PlayerHasFeature(CCSPlayerController player, string feature) =>
-        !Disabled && IsClientVip(player) && (feature == "Tag" || player.Group == "PREMIUM");
+        !Disabled && player.Group != "GUEST" && (feature == "Tag" || player.Group == "PREMIUM");
     public FeatureState GetPlayerFeatureState(CCSPlayerController player, string feature) => State;
     public string GetClientVipGroup(CCSPlayerController player) => player.Group;
     public T GetFeatureValue<T>(CCSPlayerController player, string feature)
@@ -336,12 +406,27 @@ public class Core : IVipCoreApi
 public sealed class ReloadableCore : Core
 {
     public event Action? ConfigReloaded;
+    public event Action? FeatureAvailabilityChanged;
+    public int ConfigSubscribers => (ConfigReloaded?.GetInvocationList().Length ?? 0)
+        + (FeatureAvailabilityChanged?.GetInvocationList().Length ?? 0);
+    public void NotifyAvailability() => FeatureAvailabilityChanged?.Invoke();
     public void Reload() => ConfigReloaded?.Invoke();
 }
 
 public sealed class SimpleAdmin : ICS2_SimpleAdminApi
 {
+    public bool OnlineTime;
+    public bool Ready = true;
+    public bool LastAllowed;
     public Dictionary<PenaltyType, List<(DateTime EndDateTime, int Duration, bool Passed)>> Status = new();
     public Dictionary<PenaltyType, List<(DateTime EndDateTime, int Duration, bool Passed)>>
         GetPlayerMuteStatus(CCSPlayerController player) => Status;
+}
+
+public class LegacyAdminProxy : DispatchProxy
+{
+    public bool Throws;
+    public readonly Dictionary<PenaltyType, List<(DateTime EndDateTime, int Duration, bool Passed)>> Status = new();
+    protected override object Invoke(MethodInfo? method, object?[]? args) =>
+        Throws ? throw new InvalidOperationException("Provider unavailable") : Status;
 }

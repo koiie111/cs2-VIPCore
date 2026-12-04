@@ -12,37 +12,40 @@ public sealed class AdminPlusGagReader(string filePath)
 
     public bool FileExists => File.Exists(filePath);
 
-    public bool IsGagged(ulong steamId64)
+    public bool IsGagged(ulong steamId64) => GetGagStatus(steamId64) == true;
+
+    internal bool? GetGagStatus(ulong steamId64)
     {
         lock (_lock)
         {
-            RefreshIfChanged();
-            return _gags.TryGetValue(steamId64, out var end) &&
-                (end == DateTime.MaxValue || end > DateTime.Now);
+            var current = RefreshIfChanged();
+            if (_gags.TryGetValue(steamId64, out var end) &&
+                (end == DateTime.MaxValue || end > DateTime.Now)) return true;
+            return current ? false : null;
         }
     }
 
-    private void RefreshIfChanged()
+    private bool RefreshIfChanged()
     {
         try
         {
             // A missing file has the Windows epoch as its last-write timestamp.
             var writeUtc = File.GetLastWriteTimeUtc(filePath);
-            if (writeUtc == _lastWriteUtc) return;
+            if (writeUtc == _lastWriteUtc) return true;
             if (writeUtc == DateTime.FromFileTimeUtc(0))
             {
                 Clear();
-                return;
+                return false;
             }
 
             using var stream = File.OpenRead(filePath);
             var records = JsonSerializer.Deserialize<List<CommunicationPunishment>>(stream);
-            if (records == null) return;
+            if (records == null) return false;
 
             var gags = new Dictionary<ulong, DateTime>();
             foreach (var record in records)
             {
-                if (record == null) return;
+                if (record == null) return false;
                 if (!string.Equals(record.Type, "GAG", StringComparison.OrdinalIgnoreCase)) continue;
                 var end = record.Duration == 0 ? DateTime.MaxValue : record.EndTime;
                 if (!gags.TryGetValue(record.SteamID, out var previous) || end > previous)
@@ -51,6 +54,7 @@ public sealed class AdminPlusGagReader(string filePath)
 
             _gags = gags;
             _lastWriteUtc = writeUtc;
+            return true;
         }
         catch (FileNotFoundException)
         {
@@ -64,6 +68,7 @@ public sealed class AdminPlusGagReader(string filePath)
         {
             // Keep the last complete snapshot and retry on the next message.
         }
+        return false;
     }
 
     private void Clear()

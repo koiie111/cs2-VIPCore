@@ -11,16 +11,30 @@ internal sealed class TagConfiguration : IDisposable
     private readonly IVipCoreApi _api;
     private readonly EventInfo? _reloadEvent;
     private readonly Action? _reloadHandler;
+    private readonly EventInfo? _availabilityEvent;
+    private readonly Action _refreshScoreboards;
+    public bool Disposed { get; private set; }
     private readonly Dictionary<string, Group> _groups = new(StringComparer.Ordinal);
 
-    public TagConfiguration(IVipCoreApi api)
+    public TagConfiguration(IVipCoreApi api, Action refreshScoreboards)
     {
         _api = api;
+        _refreshScoreboards = refreshScoreboards;
+        var availability = api.GetType().GetEvent("FeatureAvailabilityChanged");
+        if (availability?.EventHandlerType == typeof(Action))
+        {
+            availability.AddEventHandler(api, refreshScoreboards);
+            _availabilityEvent = availability;
+        }
         // The bundled VipCoreApi.dll predates the optional reload interface.
         var reloadEvent = api.GetType().GetEvent("ConfigReloaded");
         if (reloadEvent?.EventHandlerType != typeof(Action)) return;
 
-        _reloadHandler = _groups.Clear;
+        _reloadHandler = () =>
+        {
+            _groups.Clear();
+            refreshScoreboards();
+        };
         reloadEvent.AddEventHandler(api, _reloadHandler);
         _reloadEvent = reloadEvent;
     }
@@ -45,6 +59,8 @@ internal sealed class TagConfiguration : IDisposable
 
     public void Dispose()
     {
+        Disposed = true;
+        _availabilityEvent?.RemoveEventHandler(_api, _refreshScoreboards);
         _reloadEvent?.RemoveEventHandler(_api, _reloadHandler);
         _groups.Clear();
     }
