@@ -1,0 +1,29 @@
+name: Fov checks
+
+on:
+  pull_request:
+    paths:
+      - 'VIPCore/modules/VIP_Fov/**'
+      - 'VIPCore/tests/VIP_Fov.RuntimeTests/**'
+      - 'VIPCore/VipCoreApi/**'
+      - 'VIPCore/VIPCore/**'
+      - '.github/workflows/fov.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build module with the release API
+        working-directory: VIPCore
+        run: |
+          dotnet build VipCoreApi -c Release -warnaserror
+          cp VipCoreApi/bin/Release/net10.0/VipCoreApi.dll VipCoreApi.dll
+          dotnet build modules/VIP_Fov -c Release -warnaserror
+      - run: dotnet run --project VIPCore/tests/VIP_Fov.RuntimeTests -c Release -p:TreatWarningsAsErrors=true
