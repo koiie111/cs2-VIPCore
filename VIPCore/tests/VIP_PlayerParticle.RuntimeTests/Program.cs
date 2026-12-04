@@ -11,6 +11,12 @@ if (args.Contains("--benchmark"))
     return;
 }
 
+if (args.Contains("--spawn-benchmark"))
+{
+    SpawnBenchmark();
+    return;
+}
+
 VerifyPolicy();
 VerifyPolicyTransitions();
 VerifyLifecycle(notifications: false);
@@ -112,7 +118,7 @@ static void VerifyLifecycle(bool notifications)
         BasePlugin.Instance = plugin;
         void Reload()
         {
-            if (api is NotifyingApi modern) modern.NotifyAvailability();
+            if (api is NotifyingApi modern) modern.NotifyReload();
             else plugin.Reload!(null, null);
         }
         var owner = Join(0, 1, 2, 1000);
@@ -149,8 +155,15 @@ static void VerifyLifecycle(bool notifications)
         Check(Server.Pending.Count == 1, "Duplicate spawn requests coalesce");
         Server.Advance();
         var particle = Particle();
-        Check(particle.EffectName == "fire.vpcf" && particle.Origin?.Z == 25 && Utilities.Created == 1,
-            "Legacy selection and height are restored once");
+        var firstSpawnDecodes = api.Deserializations;
+        plugin.Fire(new EventPlayerDeath(owner));
+        plugin.Fire(new EventPlayerSpawn(owner));
+        Server.Advance();
+        Check(api.Deserializations == firstSpawnDecodes + (notifications ? 0 : 1),
+            "Only cores with config reload notification reuse the group entry list");
+        particle = Particle();
+        Check(particle.EffectName == "fire.vpcf" && particle.Origin?.Z == 25 && Utilities.Created == 2,
+            "Legacy selection and height are restored on both spawns");
         Check(IsHidden(plugin, viewer, particle) && !IsHidden(plugin, owner, particle) &&
               !IsHidden(plugin, guest, particle), "The opted-out viewer still filters other particles");
 
@@ -256,6 +269,8 @@ static void VerifyLifecycle(bool notifications)
         Check(Particle().Origin?.Z == 80 && !plugin.HasListener<Listeners.CheckTransmit>(),
             "Reset restores the reloaded height and the default visibility");
         api.Entries["premium"] = """[{"name":"Renamed","particle":"fire.vpcf","offset":90}]""";
+        api.SetState(owner, FeatureState.Enabled);
+        Check(Particle().Origin?.Z == 90, "State refresh before config notification reads the new entries");
         Reload();
         Server.Advance();
         Check(Particle().Origin?.Z == 90, "Reload applies a changed offset for an already precached path");
@@ -263,6 +278,14 @@ static void VerifyLifecycle(bool notifications)
         Reload();
         Server.Advance();
         Check(!Particles().Any(), "A differently cased path must appear in the manifest before use");
+        api.Entries["premium"] = "{";
+        Reload();
+        Server.Advance();
+        Check(!Particles().Any(), "Invalid group JSON creates no particle");
+        api.Entries["premium"] = fire;
+        plugin.Fire(new EventPlayerSpawn(owner));
+        Server.Advance();
+        Check(Particle().EffectName == "fire.vpcf", "A failed group read is retried on spawn");
         api.Entries["premium"] = aura;
         Reload();
         Server.Advance();
@@ -344,4 +367,102 @@ static bool IsHidden(BasePlugin plugin, CCSPlayerController viewer, CParticleSys
 static void Check(bool condition, string description)
 {
     if (!condition) throw new InvalidOperationException(description);
+}
+
+static void SpawnBenchmark()
+{
+    const string first = """
+        [{"name":"Fire","particle":"fire.vpcf"},{"name":"Aura","particle":"aura.vpcf","offset":40},
+         {"name":"Sparks","particle":"sparks.vpcf","offset":25}]
+        """;
+    var second = first.Replace("fire.vpcf", "other.vpcf");
+    Console.WriteLine("players,owners,groups,mode,iterations,ns_per_batch,bytes_per_batch,decodes,created");
+    foreach (var (count, owners, groups, mode) in new[]
+    {
+        (24, 0, 0, "guest"), (24, 0, 1, "off"), (24, 1, 1, "public"),
+        (24, 6, 1, "restricted"), (24, 6, 2, "restricted"), (64, 16, 2, "restricted"),
+        (24, 6, 2, "reload"), (64, 16, 2, "reload")
+    })
+    {
+        using var fixture = new BenchmarkDirectory();
+        var api = new NotifyingApi(fixture.Path);
+        var plugin = new VipPlayerParticle();
+        BasePlugin.Instance = plugin;
+        PluginCapability<IVipCoreApi>.Value = api;
+        api.Entries["first"] = first;
+        api.Entries["second"] = second;
+        File.WriteAllText(Path.Combine(fixture.Path, "vip.json"),
+            "{\"Groups\":{\"first\":{\"Values\":{\"PlayerParticle\":" + first +
+            "}},\"second\":{\"Values\":{\"PlayerParticle\":" + second + "}}}}");
+        var players = new CCSPlayerController[count];
+        for (var slot = 0; slot < count; slot++)
+        {
+            var player = players[slot] = Join(slot, (ulong)slot + 1, 2 + slot % 2, 1000 + (uint)slot * 2);
+            if (slot < owners || mode == "off")
+            {
+                api.LoadPlayer(player, groups == 2 && slot % 2 != 0 ? "second" : "first");
+                api.Cookies[player.SteamID] = slot >= owners ? """{"p":"off"}""" :
+                    mode == "restricted" ? """{"p":"Fire","m":1}""" : """{"p":"Fire"}""";
+            }
+        }
+
+        plugin.Load(false);
+        plugin.OnAllPluginsLoaded(false);
+        Server.Advance();
+        plugin.Invoke<Listeners.OnServerPrecacheResources>(listener => listener(new ResourceManifest()));
+        plugin.Invoke<Listeners.OnMapStart>(listener => listener("test"));
+        var spawns = players.Select(p => new EventPlayerSpawn(p)).ToArray();
+        var deaths = players.Select(p => new EventPlayerDeath(p)).ToArray();
+        Utilities.NextEntity = 2000;
+        foreach (var ev in spawns) plugin.Fire(ev);
+        if (owners == 0) Check(Server.Pending.Count == 0, "Guests and opted-out VIPs queue no spawn work");
+        Server.Advance();
+        void Batch()
+        {
+            if (mode == "reload") api.NotifyReload();
+            else
+            {
+                foreach (var ev in deaths) plugin.Fire(ev);
+                Utilities.NextEntity = 2000;
+                foreach (var ev in spawns) plugin.Fire(ev);
+            }
+            Server.Advance();
+        }
+
+        for (var i = 0; i < 700; i++) Batch();
+        Check(Particles().Count() == owners, "Benchmark owner count");
+        Check(plugin.HasListener<Listeners.CheckTransmit>() == (mode == "restricted"), "Benchmark transmit registration");
+        if (mode == "restricted")
+        {
+            foreach (var viewer in players)
+            foreach (var particle in Particles())
+            {
+                var parent = players.Single(player => player.PlayerPawn.Value == particle.Parent);
+                Check(IsHidden(plugin, viewer, particle) == (viewer.TeamNum != parent.TeamNum),
+                    "Benchmark removes precisely the particles owned by the other team");
+            }
+        }
+
+        var created = Utilities.Created;
+        var decoded = api.Deserializations;
+        const int iterations = 6000;
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (var i = 0; i < iterations; i++) Batch();
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        Console.WriteLine(FormattableString.Invariant(
+            $"{count},{owners},{groups},{mode},{iterations},{elapsed.TotalNanoseconds / iterations:F1},{(double)bytes / iterations:F1},{api.Deserializations - decoded},{Utilities.Created - created}"));
+        plugin.Unload(false);
+        Server.Advance();
+        CEntityInstance.Entities.Clear();
+        Array.Clear(Utilities.Players);
+        Utilities.Created = 0;
+    }
+}
+
+sealed class BenchmarkDirectory : IDisposable
+{
+    internal string Path { get; } = Directory.CreateTempSubdirectory("player-particle-spawn").FullName;
+    public void Dispose() => Directory.Delete(Path, recursive: true);
 }

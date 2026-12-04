@@ -262,6 +262,7 @@ namespace VipCoreApi
         public virtual void OnPlayerLoaded(CCSPlayerController player, string group) { }
         public virtual void OnPlayerRemoved(CCSPlayerController player, string group) { }
         public virtual void OnSelectItem(CCSPlayerController player, FeatureState state) { }
+        public string GetClientVipGroup(CCSPlayerController player) => Core.Groups[player.SteamID];
         public bool IsClientVip(CCSPlayerController player) => Core.Groups.ContainsKey(player.SteamID);
         public bool PlayerHasFeature(CCSPlayerController player) => Core.Available && Core.Entries.ContainsKey(Core.Groups[player.SteamID]);
         public FeatureState GetPlayerFeatureState(CCSPlayerController player) => Core.States.GetValueOrDefault(player.SteamID, FeatureState.Enabled);
@@ -318,8 +319,14 @@ namespace VipCoreApi
     internal sealed class NotifyingApi(string directory) : FakeApi(directory)
     {
         public event Action? FeatureAvailabilityChanged;
+        public event Action? ConfigReloaded;
+        internal void NotifyReload()
+        {
+            ConfigReloaded?.Invoke();
+            NotifyAvailability();
+        }
         internal void NotifyAvailability() => FeatureAvailabilityChanged?.Invoke();
-        internal override bool HasCallbacks => base.HasCallbacks || FeatureAvailabilityChanged != null;
+        internal override bool HasCallbacks => base.HasCallbacks || FeatureAvailabilityChanged != null || ConfigReloaded != null;
     }
 
     public sealed class TestMenu
