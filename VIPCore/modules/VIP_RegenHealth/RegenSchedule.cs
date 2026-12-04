@@ -1,7 +1,7 @@
 namespace VIP_RegenHealth;
 
 // Each damage event creates an independent schedule; configuration is never mutated.
-internal sealed class RegenSchedule
+internal struct RegenSchedule
 {
     public int Health { get; }
     private readonly double _interval;
