@@ -1,9 +1,12 @@
 using System.Drawing;
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Admin;
+using CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
 using VipCoreApi;
@@ -26,6 +29,7 @@ public class VipPlayerTrail : BasePlugin
     private bool _unloaded;
     private PlayerTrail? _trail;
     private IVipCoreApi? _api;
+    private CounterStrikeSharp.API.Modules.Timers.Timer? _retry;
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
 
     public override void Load(bool hotReload)
@@ -46,8 +50,15 @@ public class VipPlayerTrail : BasePlugin
     private void Initialize()
     {
         if (_unloaded || _trail != null) return;
-        _api = PluginCapability.Get();
-        if (_api == null) return;
+        try { _api = PluginCapability.Get(); }
+        catch (KeyNotFoundException) { _api = null; }
+        if (_api == null)
+        {
+            _retry ??= AddTimer(5f, Initialize, TimerFlags.REPEAT);
+            return;
+        }
+        _retry?.Kill();
+        _retry = null;
         _api.OnCoreReady += RegisterFeature;
         // The core-ready event has already fired when loading this module on a live server.
         RegisterFeature();
@@ -64,6 +75,7 @@ public class VipPlayerTrail : BasePlugin
     public override void Unload(bool hotReload)
     {
         _unloaded = true;
+        _retry?.Kill();
         if (_api == null) return;
         _api.OnCoreReady -= RegisterFeature;
         if (_trail == null) return;
@@ -181,6 +193,9 @@ public class PlayerTrail : VipFeatureBase
     private readonly Listeners.OnTick _onTick;
     private readonly Listeners.CheckTransmit _onCheckTransmit;
     private readonly Listeners.OnEntityDeleted _onEntityDeleted;
+    private readonly EventInfo? _availabilityEvent;
+    private readonly EventInfo? _stateEvent;
+    private UInt128 _pendingRestore;
     private UInt128 _activeOwners;
     private bool _sampleMovement = true;
     private bool _stopped;
@@ -194,6 +209,19 @@ public class PlayerTrail : VipFeatureBase
         _onCheckTransmit = OnCheckTransmit;
         _onEntityDeleted = OnEntityDeleted;
         _listeners = new TrailListeners(Server.NextWorldUpdate, ChangeListener);
+        // These notifications are optional on servers running an older shared VipCoreApi.
+        _availabilityEvent = api.GetType().GetEvent("FeatureAvailabilityChanged");
+        _availabilityEvent?.AddEventHandler(api, (Action)QueueRestoreAll);
+        _stateEvent = api.GetType().GetEvent("PlayerFeatureStateSet");
+        _stateEvent?.AddEventHandler(api, (Action<CCSPlayerController, string, FeatureState>)OnFeatureStateSet);
+        if (_availabilityEvent == null)
+        {
+            plugin.AddCommandListener("css_vip_reload", (player, _) =>
+            {
+                if (player == null || AdminManager.PlayerHasPermissions(player, "@css/root")) QueueRestoreAll();
+                return HookResult.Continue;
+            }, HookMode.Post);
+        }
         plugin.RegisterListener<Listeners.OnMapEnd>(ResetMap);
         plugin.RegisterListener<Listeners.OnMapStart>(_ =>
         {
@@ -252,21 +280,47 @@ public class PlayerTrail : VipFeatureBase
         });
     }
 
-    internal void RestorePlayers()
+    private void OnFeatureStateSet(CCSPlayerController player, string feature, FeatureState state)
+    {
+        if (feature == Feature && player.IsValid && !player.IsBot && ValidSlot(player.Slot))
+            QueueRestore(TrailVisibility.Bit(player.Slot));
+    }
+
+    private void QueueRestoreAll() => QueueRestore(UInt128.MaxValue);
+
+    private void QueueRestore(UInt128 slots)
+    {
+        if (_stopped) return;
+        var queued = _pendingRestore != 0;
+        _pendingRestore |= slots;
+        if (queued) return;
+        // A config reload can notify per player and then globally in the same frame.
+        Server.NextWorldUpdate(() =>
+        {
+            var pending = _pendingRestore;
+            _pendingRestore = 0;
+            if (!_stopped && pending != 0) RestorePlayers(pending);
+        });
+    }
+
+    internal void RestorePlayers() => RestorePlayers(UInt128.MaxValue);
+
+    private void RestorePlayers(UInt128 slots)
     {
         // Module loaded on a live server: pick up VIPs already in game.
         foreach (var player in Utilities.GetPlayers())
         {
-            if (!ValidSlot(player.Slot)) continue;
+            if (!ValidSlot(player.Slot) || (slots & TrailVisibility.Bit(player.Slot)) == 0) continue;
             _visibility.SetTeam(player.Slot, player.TeamNum);
-            if (player.IsBot || !IsClientVip(player)) continue;
-            RestorePlayer(player);
+            if (!player.IsBot) RestorePlayer(player);
         }
     }
 
     public void Stop()
     {
         _stopped = true;
+        _availabilityEvent?.RemoveEventHandler(Api, (Action)QueueRestoreAll);
+        _stateEvent?.RemoveEventHandler(Api, (Action<CCSPlayerController, string, FeatureState>)OnFeatureStateSet);
         var owners = _entities.Owners;
         while (owners != 0)
             RemoveOwnedEffects(TakeSlot(ref owners));
@@ -280,7 +334,7 @@ public class PlayerTrail : VipFeatureBase
     private void RestorePlayer(CCSPlayerController player)
     {
         if (_stopped || !player.IsValid || !ValidSlot(player.Slot)) return;
-        if (!IsClientVip(player) || !PlayerHasFeature(player))
+        if (!HasAccess(player))
         {
             ClearAccess(player.Slot);
             return;
@@ -359,8 +413,10 @@ public class PlayerTrail : VipFeatureBase
 
     // A menu can still be open when the module unloads or the player loses access.
     private bool CanEdit(CCSPlayerController player) =>
-        !_stopped && player.IsValid && ValidSlot(player.Slot) && IsClientVip(player) && PlayerHasFeature(player) &&
-        GetPlayerFeatureState(player) != FeatureState.NoAccess;
+        !_stopped && player.IsValid && ValidSlot(player.Slot) && HasAccess(player);
+
+    private bool HasAccess(CCSPlayerController player) =>
+        IsClientVip(player) && PlayerHasFeature(player) && GetPlayerFeatureState(player) == FeatureState.Enabled;
 
     private void Select(CCSPlayerController player, string value)
     {
@@ -415,8 +471,7 @@ public class PlayerTrail : VipFeatureBase
 
     private TrailConfig? TryGetConfig(CCSPlayerController player)
     {
-        if (!IsClientVip(player) || !PlayerHasFeature(player)) return null;
-        if (GetPlayerFeatureState(player) is FeatureState.NoAccess) return null;
+        if (!HasAccess(player)) return null;
 
         try
         {
@@ -496,6 +551,7 @@ public class PlayerTrail : VipFeatureBase
 
     private void ResetMap()
     {
+        _pendingRestore = 0;
         for (var slot = 0; slot < _spawnGeneration.Length; slot++) _spawnGeneration[slot]++;
         Array.Clear(_states);
         _activeOwners = 0;
