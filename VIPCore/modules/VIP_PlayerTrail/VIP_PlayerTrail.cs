@@ -17,9 +17,9 @@ public class VipPlayerTrail : BasePlugin
     public override string ModuleAuthor => "ByDexterTR (original), ported for cs2-VIPCore";
     public override string ModuleName => "[VIP] Player Trail";
 #if BHOP_COMPATIBILITY
-    public override string ModuleVersion => "1.1.2-bhop.2";
+    public override string ModuleVersion => "1.1.2-bhop.3";
 #else
-    public override string ModuleVersion => "1.1.1";
+    public override string ModuleVersion => "1.1.2";
 #endif
     public override string ModuleDescription => "Draws a beam or particle trail behind VIP players";
 
@@ -36,7 +36,11 @@ public class VipPlayerTrail : BasePlugin
     }
 
 #if !BHOP_COMPATIBILITY
-    public override void OnAllPluginsLoaded(bool hotReload) => Initialize();
+    public override void OnAllPluginsLoaded(bool hotReload)
+    {
+        // On cold startup the world update initializes the feature after game globals exist.
+        if (hotReload) Initialize();
+    }
 #endif
 
     private void Initialize()
@@ -172,22 +176,24 @@ public class PlayerTrail : VipFeatureBase
     private readonly TrailVisibility _visibility = new();
     private readonly TrailEntities _entities = new();
 
+    private readonly BasePlugin _plugin;
+    private readonly TrailListeners _listeners;
+    private readonly Listeners.OnTick _onTick;
+    private readonly Listeners.CheckTransmit _onCheckTransmit;
+    private readonly Listeners.OnEntityDeleted _onEntityDeleted;
     private UInt128 _activeOwners;
     private bool _sampleMovement = true;
     private bool _stopped;
 
     public PlayerTrail(BasePlugin plugin, IVipCoreApi api) : base(api)
     {
+        _plugin = plugin;
         RollRoundColors();
 
-        plugin.RegisterListener<Listeners.OnTick>(OnTick);
-        plugin.RegisterListener<Listeners.CheckTransmit>(OnCheckTransmit);
-        plugin.RegisterListener<Listeners.OnEntityDeleted>(entity =>
-        {
-            if (_entities.Owners == 0) return;
-            var handle = entity.EntityHandle;
-            _entities.Remove(handle.Index, handle.Raw);
-        });
+        _onTick = OnTick;
+        _onCheckTransmit = OnCheckTransmit;
+        _onEntityDeleted = OnEntityDeleted;
+        _listeners = new TrailListeners(Server.NextWorldUpdate, ChangeListener);
         plugin.RegisterListener<Listeners.OnMapEnd>(ResetMap);
         plugin.RegisterListener<Listeners.OnMapStart>(_ =>
         {
@@ -208,6 +214,7 @@ public class PlayerTrail : VipFeatureBase
             RemoveOwnedEffects(slot);
             _selected[slot] = null;
             _visibility.ResetSlot(slot);
+            RefreshListeners();
         });
         plugin.RegisterEventHandler<EventRoundStart>((_, _) =>
         {
@@ -264,6 +271,7 @@ public class PlayerTrail : VipFeatureBase
         while (owners != 0)
             RemoveOwnedEffects(TakeSlot(ref owners));
         ResetMap();
+        _listeners.Stop();
     }
 
     public override void OnPlayerLoaded(CCSPlayerController player, string group)
@@ -292,7 +300,7 @@ public class PlayerTrail : VipFeatureBase
         _spawnGeneration[slot]++;
         Remove(slot, destroyCarried: false);
         RemoveOwnedEffects(slot);
-        _visibility.SetPreferences(slot, MineMode.All, OthersMode.All);
+        SetPreferences(slot, MineMode.All, OthersMode.All);
     }
 
     public override void OnSelectItem(CCSPlayerController player, FeatureState state)
@@ -313,7 +321,7 @@ public class PlayerTrail : VipFeatureBase
             {
                 if (!CanEdit(controller)) return;
                 var next = (OthersMode)(((int)others + 1) % 3);
-                _visibility.SetPreferences(controller.Slot, _visibility.Mine(controller.Slot), next);
+                SetPreferences(controller.Slot, _visibility.Mine(controller.Slot), next);
                 SetPlayerCookie(controller.SteamID, OthersCookieKey, (int)next);
                 OnSelectItem(controller, state);
             });
@@ -324,7 +332,7 @@ public class PlayerTrail : VipFeatureBase
             {
                 if (!CanEdit(controller)) return;
                 var next = (MineMode)(((int)mine + 1) % 3);
-                _visibility.SetPreferences(controller.Slot, next, _visibility.Others(controller.Slot));
+                SetPreferences(controller.Slot, next, _visibility.Others(controller.Slot));
                 SetPlayerCookie(controller.SteamID, MineCookieKey, (int)next);
                 OnSelectItem(controller, state);
             });
@@ -369,7 +377,7 @@ public class PlayerTrail : VipFeatureBase
         var mine = GetPlayerCookie<int>(player.SteamID, MineCookieKey);
         var others = GetPlayerCookie<int>(player.SteamID, OthersCookieKey);
         _visibility.SetTeam(player.Slot, player.TeamNum);
-        _visibility.SetPreferences(player.Slot,
+        SetPreferences(player.Slot,
             Enum.IsDefined((MineMode)mine) ? (MineMode)mine : MineMode.All,
             Enum.IsDefined((OthersMode)others) ? (OthersMode)others : OthersMode.All);
     }
@@ -431,7 +439,7 @@ public class PlayerTrail : VipFeatureBase
         var cfg = TryGetConfig(player);
         if (cfg == null)
         {
-            _visibility.SetPreferences(slot, MineMode.All, OthersMode.All);
+            SetPreferences(slot, MineMode.All, OthersMode.All);
             return;
         }
         var value = CurrentValue(player, Options(cfg));
@@ -472,7 +480,9 @@ public class PlayerTrail : VipFeatureBase
         }
 
         _states[slot] = state;
+        var wasIdle = _activeOwners == 0;
         _activeOwners |= TrailVisibility.Bit(slot);
+        if (wasIdle) RefreshListeners();
     }
 
     private static bool ValidSlot(int slot) => (uint)slot < TrailVisibility.Slots;
@@ -491,6 +501,8 @@ public class PlayerTrail : VipFeatureBase
         _activeOwners = 0;
         _entities.Clear();
         _visibility.ResetTeams();
+        _listeners.Reset();
+        RefreshListeners();
     }
 
     private void CancelSpawn(int slot)
@@ -508,6 +520,7 @@ public class PlayerTrail : VipFeatureBase
         _states[slot] = null;
         _activeOwners &= ~TrailVisibility.Bit(slot);
         if (destroyCarried) DestroyEffect(state.Carried, carried: true);
+        if (_activeOwners == 0) RefreshListeners();
     }
 
     private void RemoveOwnedEffects(int slot)
@@ -515,6 +528,59 @@ public class PlayerTrail : VipFeatureBase
         // Removal can synchronously invoke OnEntityDeleted and change the collection.
         foreach (var (handle, carried) in _entities.OwnedBy(slot).ToArray())
             DestroyEffect(new CEntityInstance(handle), carried);
+    }
+
+    private void SetPreferences(int slot, MineMode mine, OthersMode others)
+    {
+        var wasRestricted = _visibility.IsRestricted;
+        _visibility.SetPreferences(slot, mine, others);
+        if (wasRestricted != _visibility.IsRestricted) RefreshListeners();
+    }
+
+    private void RefreshListeners()
+    {
+        var wanted = TrailListener.None;
+        if (!_stopped)
+        {
+            if (_activeOwners != 0 || _entities.HasExpirations)
+                wanted |= TrailListener.Tick;
+            // Keep the listeners armed across gaps between segments while owners are sampled.
+            // Short lifetimes can otherwise register and remove them on alternating ticks.
+            if (_activeOwners != 0 || _entities.Owners != 0)
+            {
+                wanted |= TrailListener.Deletion;
+                if (_visibility.IsRestricted) wanted |= TrailListener.Transmit;
+            }
+        }
+        _listeners.Update(wanted);
+    }
+
+    private void ChangeListener(TrailListener listener, bool add)
+    {
+        switch (listener)
+        {
+            case TrailListener.Tick:
+                if (add) _plugin.RegisterListener<Listeners.OnTick>(_onTick);
+                else _plugin.RemoveListener<Listeners.OnTick>(_onTick);
+                break;
+            case TrailListener.Transmit:
+                if (add) _plugin.RegisterListener<Listeners.CheckTransmit>(_onCheckTransmit);
+                else _plugin.RemoveListener<Listeners.CheckTransmit>(_onCheckTransmit);
+                break;
+            case TrailListener.Deletion:
+                if (add) _plugin.RegisterListener<Listeners.OnEntityDeleted>(_onEntityDeleted);
+                else _plugin.RemoveListener<Listeners.OnEntityDeleted>(_onEntityDeleted);
+                break;
+        }
+    }
+
+    private void OnEntityDeleted(CEntityInstance entity)
+    {
+        if (_entities.Owners == 0) return;
+        var raw = entity.EntityHandle.Raw;
+        _entities.Remove(raw & (Utilities.MaxEntities - 1), raw);
+        if (_activeOwners == 0 && !_entities.HasExpirations)
+            RefreshListeners();
     }
 
     private void OnTick()
@@ -527,6 +593,7 @@ public class PlayerTrail : VipFeatureBase
             now = Server.TickedTime;
             while (_entities.TryTakeExpired(now.Value, out var handle))
                 DestroyEffect(new CEntityInstance(handle), carried: false);
+            if (_activeOwners == 0 && !_entities.HasExpirations) RefreshListeners();
         }
 
         if (!_sampleMovement) return;
@@ -587,7 +654,9 @@ public class PlayerTrail : VipFeatureBase
     private void Track(int owner, CEntityInstance entity, double? deadline)
     {
         var handle = entity.EntityHandle;
+        var firstEffect = _entities.Owners == 0;
         _entities.Add(owner, handle.Index, handle.Raw, deadline);
+        if (firstEffect && _activeOwners == 0) RefreshListeners();
     }
 
     private void OnCheckTransmit(CCheckTransmitInfoList infoList)

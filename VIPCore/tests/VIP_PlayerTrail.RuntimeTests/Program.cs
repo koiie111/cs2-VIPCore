@@ -86,10 +86,61 @@ Require(entities.TryTakeExpired(6, out var reused) && reused == 0x18009, "Reused
 Require(entities.OwnedBy(owner).Any(e => e is (0x800a, true)), "Follow survives unrelated expiration");
 entities.Clear();
 Require(entities.Owners == 0 && !entities.HasExpirations && !entities.OwnedBy(owner).Any(), "Map/unload state reset");
+CheckListeners();
 FeatureReloadTests.Run();
 Console.WriteLine("PlayerTrail runtime tests passed.");
 
 if (args.Contains("--benchmark")) ManagedBenchmark.Run();
+
+static void CheckListeners()
+{
+    const TrailListener all = TrailListener.Tick | TrailListener.Transmit | TrailListener.Deletion;
+    const TrailListener publicTrail = TrailListener.Tick | TrailListener.Deletion;
+    var queued = new Queue<Action>();
+    var registered = TrailListener.None;
+    var changes = 0;
+    var listeners = new TrailListeners(queued.Enqueue, (listener, add) =>
+    {
+        Require(((registered & listener) == 0) == add, $"No duplicate change to {listener}");
+        registered = add ? registered | listener : registered & ~listener;
+        changes++;
+    });
+    listeners.Update(TrailListener.None);
+    Require(registered == TrailListener.None && queued.Count == 0, "Off starts without callbacks");
+
+    listeners.Update(TrailListener.Tick);
+    listeners.Update(publicTrail);
+    listeners.Update(publicTrail);
+    Require(registered == publicTrail && changes == 2, "First entity wakes deletion while a public trail is sampled");
+    listeners.Update(all);
+    Require(registered == all, "Restriction takes effect before the next snapshot");
+    listeners.Update(publicTrail);
+    listeners.Update(publicTrail);
+    Require(registered == all && queued.Count == 1, "Opening visibility coalesces deferred removals");
+    queued.Dequeue()();
+    Require(registered == publicTrail, "Public effects retain expiry and deletion callbacks");
+
+    listeners.Update(TrailListener.None);
+    Require(registered == publicTrail && queued.Count == 1, "Last expiry does not remove a callback during dispatch");
+    listeners.Update(all);
+    queued.Dequeue()();
+    Require(registered == all, "New effect and restriction survive the deferred removal");
+
+    listeners.Update(TrailListener.None);
+    listeners.Reset();
+    listeners.Update(TrailListener.None);
+    queued.Dequeue()();
+    Require(registered == all, "Previous map task cannot change registration");
+    queued.Dequeue()();
+    Require(registered == TrailListener.None, "Current map removes idle callbacks");
+
+    listeners.Update(TrailListener.Deletion);
+    listeners.Update(TrailListener.None);
+    listeners.Stop();
+    queued.Dequeue()();
+    listeners.Update(all);
+    Require(registered == TrailListener.None, "Unloaded instance stays stopped");
+}
 
 static void Require(bool condition, string scenario)
 {
