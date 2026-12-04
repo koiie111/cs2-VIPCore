@@ -4,10 +4,12 @@ on:
   pull_request:
     paths:
       - 'VIPCore/modules/VIP_PlayerParticle/**'
+      - 'VIPCore/modules/VIP_PlayerTrail/**'
       - 'VIPCore/tests/VIP_PlayerParticle.RuntimeTests/**'
       - 'VIPCore/tests/VIP_PlayerTrail.RuntimeTests/**'
       - 'VIPCore/VIPCore/**'
       - 'VIPCore/VipCoreApi/**'
+      - 'VIPCore/VipCoreApi.dll'
       - '.github/workflows/player-particle.yml'
 
 permissions:
@@ -23,4 +25,6 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet publish VIPCore/modules/VIP_PlayerParticle -c Release
       - run: dotnet run --project VIPCore/tests/VIP_PlayerParticle.RuntimeTests -c Release
+      - run: dotnet publish VIPCore/modules/VIP_PlayerTrail -c Release -warnaserror
+      - run: dotnet publish VIPCore/modules/VIP_PlayerTrail -c Release -p:BhopCompatibility=true -warnaserror
       - run: dotnet run --project VIPCore/tests/VIP_PlayerTrail.RuntimeTests -c Release
