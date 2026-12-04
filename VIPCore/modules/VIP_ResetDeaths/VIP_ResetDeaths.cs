@@ -10,7 +10,7 @@ public class VipResetDeaths : BasePlugin
 {
     public override string ModuleAuthor => "WodiX";
     public override string ModuleName => "[VIP] ResetDeaths";
-    public override string ModuleVersion => "v1.0.1";
+    public override string ModuleVersion => "v1.0.2";
 
     private ResetDeaths? _resetDeaths;
     private IVipCoreApi? _api;
@@ -51,6 +51,11 @@ public class ResetDeaths : VipFeatureBase
 
     public ResetDeaths(VipResetDeaths vipResetDeaths, IVipCoreApi api) : base(api)
     {
+        // VipFeatureBase subscribes to these events even when the handlers are empty.
+        api.OnPlayerSpawn -= OnPlayerSpawn;
+        api.PlayerLoaded -= OnPlayerLoaded;
+        api.PlayerRemoved -= OnPlayerRemoved;
+
         vipResetDeaths.AddCommand("css_rd", "ResetDeaths", OnResetDeathsCommand);
         vipResetDeaths.AddCommand("css_resetdeaths", "ResetDeaths", OnResetDeathsCommand);
         vipResetDeaths.AddCommand("rd", "ResetDeaths", OnResetDeathsCommand);
@@ -68,16 +73,13 @@ public class ResetDeaths : VipFeatureBase
 
         if (GetPlayerFeatureState(player) is FeatureState.NoAccess) return;
 
-        if (player.ActionTrackingServices == null) return;
-        
-        var scoreDeaths = player.ActionTrackingServices!.MatchStats;
-        var playerPawnValue = player.PlayerPawn.Value;
-        var scoreValue = GetFeatureValue<bool>(player);
+        var tracking = player.ActionTrackingServices;
+        if (tracking == null) return;
 
-        if (!scoreValue) return;
-        if (playerPawnValue == null) return;
+        if (!GetFeatureValue<bool>(player)) return;
+        if (player.PlayerPawn.Value == null) return;
         
-        scoreDeaths.Deaths = 0;
+        tracking.MatchStats.Deaths = 0;
         PrintToChat(player, GetTranslatedText("vip.ResetDeaths"));
     }
 }
