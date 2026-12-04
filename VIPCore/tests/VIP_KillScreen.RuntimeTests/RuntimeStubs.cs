@@ -1,5 +1,19 @@
 using CounterStrikeSharp.API.Core;
 using VipCoreApi;
+using CounterStrikeSharp.API.Modules.Timers;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
+
+namespace CounterStrikeSharp.API.Modules.Timers
+{
+    public enum TimerFlags { REPEAT }
+
+    public class Timer(Action callback)
+    {
+        public bool Killed { get; private set; }
+        public void Kill() => Killed = true;
+        public void Tick() { if (!Killed) callback(); }
+    }
+}
 
 namespace CounterStrikeSharp.API
 {
@@ -35,6 +49,15 @@ namespace CounterStrikeSharp.API.Core
 
         public Delegate? Hook { get; private set; }
         public bool FailHook { get; set; }
+        public List<Timer> Timers { get; } = [];
+
+        public Timer AddTimer(float interval, Action callback, TimerFlags flags)
+        {
+            if (interval <= 0 || flags != TimerFlags.REPEAT) throw new InvalidOperationException("Unexpected retry");
+            var timer = new Timer(callback);
+            Timers.Add(timer);
+            return timer;
+        }
 
         public void RegisterEventHandler<T>(Func<T, GameEventInfo, HookResult> handler, HookMode mode)
         {

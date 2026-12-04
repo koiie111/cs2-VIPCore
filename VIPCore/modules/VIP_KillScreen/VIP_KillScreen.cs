@@ -1,8 +1,10 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Timers;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIP_KillScreen;
 
@@ -13,11 +15,15 @@ public class VipKillScreen : BasePlugin
     public override string ModuleVersion => "v1.0.2";
 
     private KillScreen? _killScreen;
+    private Timer? _providerRetry;
+    private bool _unloaded;
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
 
-    public override void OnAllPluginsLoaded(bool hotReload)
+    public override void OnAllPluginsLoaded(bool hotReload) => TryRegister();
+
+    private void TryRegister()
     {
-        if (_killScreen != null) return;
+        if (_unloaded || _killScreen != null) return;
 
         IVipCoreApi? api;
         try
@@ -27,10 +33,17 @@ public class VipKillScreen : BasePlugin
         catch (KeyNotFoundException)
         {
             // CounterStrikeSharp throws if VIPCore did not register a provider.
+            api = null;
+        }
+
+        if (api == null)
+        {
+            _providerRetry ??= AddTimer(5f, TryRegister, TimerFlags.REPEAT);
             return;
         }
 
-        if (api == null || api.GetAllRegisteredFeatures().Any(entry => entry.feature == KillScreen.FeatureName))
+        StopProviderRetry();
+        if (api.GetAllRegisteredFeatures().Any(entry => entry.feature == KillScreen.FeatureName))
             return;
 
         var killScreen = new KillScreen(api);
@@ -49,10 +62,20 @@ public class VipKillScreen : BasePlugin
 
     public override void Unload(bool hotReload)
     {
+        _unloaded = true;
+        StopProviderRetry();
         if (_killScreen is not { } killScreen) return;
 
         _killScreen = null;
         UnregisterKillScreen(killScreen);
+    }
+
+    private void StopProviderRetry()
+    {
+        if (_providerRetry == null) return;
+        _providerRetry.Kill();
+        Timers.Remove(_providerRetry);
+        _providerRetry = null;
     }
 
     private void UnregisterKillScreen(KillScreen killScreen)

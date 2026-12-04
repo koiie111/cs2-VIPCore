@@ -14,10 +14,21 @@ var api = new TestApi();
 var plugin = new VipKillScreen();
 plugin.OnAllPluginsLoaded(false);
 Check(plugin.Hook == null, "Missing capability must leave the plugin idle");
+var retry = plugin.Timers.Single();
 PluginCapability<IVipCoreApi>.Provider = () => null;
+retry.Tick();
 plugin.OnAllPluginsLoaded(false);
-Check(plugin.Hook == null, "Null provider must leave the plugin idle");
+Check(plugin.Hook == null && plugin.Timers.Single() == retry, "Missing provider must reuse the retry");
+var abandoned = new VipKillScreen();
+abandoned.OnAllPluginsLoaded(true);
+var abandonedRetry = abandoned.Timers.Single();
+abandoned.Unload(true);
 PluginCapability<IVipCoreApi>.Provider = () => api;
+abandonedRetry.Tick();
+Check(abandonedRetry.Killed && abandoned.Timers.Count == 0 && api.Active == null, "Unload while waiting");
+retry.Tick();
+Check(plugin.Hook != null && api.Active != null && retry.Killed && plugin.Timers.Count == 0, "Late core registration");
+plugin.Unload(true);
 
 for (var i = 0; i <= 3; i++)
 {
@@ -25,7 +36,7 @@ for (var i = 0; i <= 3; i++)
     plugin.OnAllPluginsLoaded(i > 0);
     var hook = plugin.Hook;
     plugin.OnAllPluginsLoaded(i > 0);
-    Check(hook != null && hook == plugin.Hook && api.Registrations == i + 1, "Duplicate registration");
+    Check(hook != null && hook == plugin.Hook && api.Registrations == i + 2 && plugin.Timers.Count == 0, "Duplicate registration");
     Check(api.Subscribers == 0, "Unused VIPCore subscriptions");
     var duplicate = new VipKillScreen();
     duplicate.OnAllPluginsLoaded(true);
