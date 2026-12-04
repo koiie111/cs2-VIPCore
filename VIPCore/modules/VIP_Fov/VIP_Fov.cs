@@ -1,7 +1,6 @@
 ﻿using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
-using CounterStrikeSharp.API.Modules.Menu;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
 
@@ -11,97 +10,163 @@ public class VipFov : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] Fov";
-    public override string ModuleVersion => "v1.0.1";
-    
-    private IVipCoreApi? _api;
-    private Fov _fov;
+    public override string ModuleVersion => "v1.0.2";
 
-    private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
+    private Fov? _fov;
+    private readonly PluginCapability<IVipCoreApi> _capability = new("vipcore:core");
 
     public override void OnAllPluginsLoaded(bool hotReload)
     {
-        _api = PluginCapability.Get();
-        if (_api == null) return;
+        if (_fov != null) return;
 
-        _fov = new Fov(this, _api);
-        _api.RegisterFeature(_fov, FeatureType.Selectable);
+        IVipCoreApi? api;
+        try
+        {
+            api = _capability.Get();
+        }
+        catch (KeyNotFoundException)
+        {
+            // CounterStrikeSharp 1.0.376 throws if no provider has registered the capability.
+            return;
+        }
+
+        if (api == null || api.GetAllRegisteredFeatures().Any(entry => entry.feature == Fov.FeatureName)) return;
+
+        var fov = new Fov(api);
+        try
+        {
+            api.RegisterFeature(fov, FeatureType.Selectable);
+            RegisterListener<Listeners.OnClientDisconnect>(fov.ClearSlot);
+            _fov = fov;
+        }
+        catch
+        {
+            RemoveListener<Listeners.OnClientDisconnect>(fov.ClearSlot);
+            fov.Unregister();
+            throw;
+        }
     }
 
     public override void Unload(bool hotReload)
     {
-        _api?.UnRegisterFeature(_fov);
+        if (_fov is not { } fov) return;
+
+        _fov = null;
+        RemoveListener<Listeners.OnClientDisconnect>(fov.ClearSlot);
+        fov.Unregister();
     }
 }
 
 public class Fov : VipFeatureBase
 {
-    public override string Feature => "Fov";
-    private readonly int[] _fovSettings = new int[67];
+    internal const string FeatureName = "Fov";
+    private const string CookieKey = "player_fov";
+    private const uint DefaultFov = 90;
 
-    public Fov(BasePlugin vipFov, IVipCoreApi api) : base(api)
+    private struct SlotSettings
     {
-        vipFov.RegisterEventHandler<EventPlayerDisconnect>((@event, info) =>
-        {
-            var player = @event.Userid;
-
-            if (player != null && !IsClientVip(player))
-            {
-                _fovSettings[player.Slot] = 90;
-                ChangeFov(player);
-            }
-            return HookResult.Continue;
-        });
+        public bool Initialized;
+        public uint Selected;
+        public uint? Saved;
     }
 
-    public override void OnPlayerLoaded(CCSPlayerController player, string group)
-    {
-        var cookie = GetPlayerCookie<int>(player.SteamID, "player_fov");
+    private readonly SlotSettings[] _settings = new SlotSettings[67];
+    private readonly IVipCoreApi _registrationApi;
+    private bool _unloaded;
 
-        _fovSettings[player.Slot] = cookie == 0 ? 90 : cookie;
+    public override string Feature => FeatureName;
+
+    public Fov(IVipCoreApi api) : base(api)
+    {
+        _registrationApi = api;
+        api.PlayerRemoved -= OnPlayerRemoved;
     }
+
+    internal void Unregister()
+    {
+        _unloaded = true;
+        _registrationApi.OnPlayerSpawn -= OnPlayerSpawn;
+        _registrationApi.PlayerLoaded -= OnPlayerLoaded;
+        _registrationApi.UnRegisterFeature(this);
+    }
+
+    internal void ClearSlot(int slot) => _settings[slot] = default;
+
+    public override void OnPlayerLoaded(CCSPlayerController player, string group) =>
+        _settings[player.Slot] = ReadSettings(player);
 
     public override void OnSelectItem(CCSPlayerController player, FeatureState state)
     {
-        var userFov = GetFeatureValue<List<int>>(player);
+        if (_unloaded) return;
 
+        var selected = GetSettings(player, player.Slot).Selected;
+        var options = GetFeatureValue<List<int>>(player);
         var menu = CreateMenu(GetTranslatedText(Feature));
-        menu.AddMenuOption(GetTranslatedText("fov.Disable"), (controller, option) =>
-        {
-            _fovSettings[player.Slot] = 90;
+        menu.AddMenuOption(GetTranslatedText("fov.Disable"), (controller, _) => SelectFov(controller, DefaultFov),
+            selected == DefaultFov);
 
-            PrintToChat(player, GetTranslatedText("fov.Off"));
-            ChangeFov(controller);
-        }, _fovSettings[player.Slot] == 90);
-        
-        foreach (var i in userFov)
+        foreach (var option in options)
         {
-            menu.AddMenuOption(i.ToString(), (controller, option) =>
-            {
-                _fovSettings[player.Slot] = i;
-                PrintToChat(player, GetTranslatedText("fov.On", i));
-                ChangeFov(controller);
-            }, _fovSettings[player.Slot] == i);
+            var value = unchecked((uint)option);
+            menu.AddMenuOption(option.ToString(), (controller, _) => SelectFov(controller, value, option),
+                selected == value);
         }
 
         menu.Open(player);
     }
 
-    private void ChangeFov(CCSPlayerController player)
-    {
-        var fov = (uint)_fovSettings[player.Slot];
-        
-        if(IsClientVip(player))
-            SetPlayerCookie(player.SteamID, "player_fov", fov);
-        
-        player.DesiredFOV = fov;
-        Utilities.SetStateChanged(player, "CBasePlayerController", "m_iDesiredFOV");
-    }
-
     public override void OnPlayerSpawn(CCSPlayerController player)
     {
+        ref var settings = ref GetSettings(player, player.Slot);
         if (!PlayerHasFeature(player))
-            _fovSettings[player.Slot] = 90;
+            settings.Selected = DefaultFov;
 
-        ChangeFov(player);
+        SaveAndApply(player, ref settings);
+    }
+
+    private ref SlotSettings GetSettings(CCSPlayerController player, int slot)
+    {
+        ref var settings = ref _settings[slot];
+        if (!settings.Initialized)
+            settings = ReadSettings(player);
+
+        return ref settings;
+    }
+
+    private SlotSettings ReadSettings(CCSPlayerController player)
+    {
+        var saved = unchecked((uint)GetPlayerCookie<int>(player.SteamID, CookieKey));
+        return new SlotSettings
+        {
+            Initialized = true,
+            Selected = saved == 0 ? DefaultFov : saved,
+            // The API returns zero both for a missing cookie and a stored zero.
+            Saved = saved == 0 ? null : saved
+        };
+    }
+
+    private void SelectFov(CCSPlayerController player, uint value, int? menuOption = null)
+    {
+        if (_unloaded) return;
+
+        ref var settings = ref GetSettings(player, player.Slot);
+        settings.Selected = value;
+        PrintToChat(player, menuOption is int option
+            ? GetTranslatedText("fov.On", option)
+            : GetTranslatedText("fov.Off"));
+        SaveAndApply(player, ref settings);
+    }
+
+    private void SaveAndApply(CCSPlayerController player, ref SlotSettings settings)
+    {
+        var value = settings.Selected;
+        if (value != settings.Saved && IsClientVip(player))
+        {
+            SetPlayerCookie(player.SteamID, CookieKey, value);
+            settings.Saved = value;
+        }
+
+        player.DesiredFOV = value;
+        Utilities.SetStateChanged(player, "CBasePlayerController", "m_iDesiredFOV");
     }
 }
