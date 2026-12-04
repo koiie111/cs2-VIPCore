@@ -54,7 +54,11 @@ foreach (var (command, entity, _, price) in catalog)
     var api = new FakeApi();
     var plugin = new BasePlugin();
     var player = new CCSPlayerController { Team = team };
+    var moneyPlugin = new VIP_Money.VipMoney();
+    CounterStrikeSharp.API.Core.Capabilities.PluginCapability<IVipCoreApi>.Provider = api;
+    if (moneyFirst) moneyPlugin.OnAllPluginsLoaded(false);
     var feature = new BuyTeamWeapon(plugin, api, false);
+    if (!moneyFirst) moneyPlugin.OnAllPluginsLoaded(false);
     var rules = new CCSGameRules();
     Utilities.GameRulesProxy = new() { GameRules = rules };
     var money = player.InGameMoneyServices!;
@@ -75,15 +79,14 @@ foreach (var (command, entity, _, price) in catalog)
     NoPurchase(10000, 0, "before VIP spawn");
     // Start at a different balance so either order exercises the Money reset.
     money.Account = 800;
-    if (moneyFirst) money.Account = 10000;
     api.Spawn(player);
-    if (!moneyFirst) money.Account = 10000;
+    Check(money.Account == 10000, $"synchronous Money award: {scenario}");
     NoPurchase(10000, 0, "waiting for next frame");
 
     Server.Drain();
     Buy();
     Check(player.Given == 1 && player.LastWeapon == entity && money.Account == 10000 - price, scenario);
-    Check(Utilities.LastSchema == "CCSPlayerController_InGameMoneyServices.m_iAccount", "HUD sync");
+    Check(Utilities.LastSchema == "CCSPlayerController.m_pInGameMoneyServices", "HUD sync");
 
     NoPurchase(price - 1, 1, "insufficient funds");
     money.Account = price;
@@ -132,6 +135,7 @@ foreach (var (command, entity, _, price) in catalog)
     NoPurchase(10000, 3, "repeat spawn");
     api.Spawn(player);
     feature.Stop();
+    moneyPlugin.Unload(false);
     Server.Drain();
     NoPurchase(10000, 3, "module unloaded");
     Check(api.Subscribers == 0, "API subscriptions removed");
@@ -159,7 +163,7 @@ void BuyMp9(BasePlugin plugin, CCSPlayerController buyer, int searches, string s
     Check(Utilities.GameRulesSearches == searches, $"{scenario}: search count");
     Check(buyer.Given == given + (message is null ? 1 : 0), $"{scenario}: inventory");
     Check(buyer.InGameMoneyServices.Account == balance - (message is null ? 1250 : 0), $"{scenario}: balance");
-    Check(Utilities.LastSchema == (message is null ? "CCSPlayerController_InGameMoneyServices.m_iAccount" : ""),
+    Check(Utilities.LastSchema == (message is null ? "CCSPlayerController.m_pInGameMoneyServices" : ""),
         $"{scenario}: HUD synchronization");
     Check(message is null ? buyer.Chat.Count == chatCount : buyer.Chat.Count == chatCount + 1 && buyer.Chat.Last() == message,
         $"{scenario}: purchase message");
@@ -263,20 +267,20 @@ Console.WriteLine($"PASS: {checks} checks for command registration, purchases, s
 
 namespace CounterStrikeSharp.API.Modules.Commands { public class CommandInfo {public void ReplyToCommand(string s){} } }
 namespace CounterStrikeSharp.API.Modules.Utils { public enum CsTeam{Spectator,Terrorist,CounterTerrorist} }
-namespace CounterStrikeSharp.API.Core.Capabilities { public class PluginCapability<T>(string name) {public T? Get(){_ = name; return default;}} }
+namespace CounterStrikeSharp.API.Core.Capabilities { public class PluginCapability<T>(string name) {public static T? Provider { get; set; } public T? Get() => name == "vipcore:core" ? Provider : default;} }
 namespace CounterStrikeSharp.API.Core {
  using CounterStrikeSharp.API.Modules.Commands;
  using CounterStrikeSharp.API.Modules.Utils;
  public enum HookResult{Continue} public enum HookMode{Pre,Post}
  public class GameEventInfo{}
  public class EventRoundStart{}
- public class CCSGameRules {public bool BuyTimeEnded {get;set;}}
+ public class CCSGameRules {public bool BuyTimeEnded {get;set;} public int TotalRoundsPlayed => 1; public bool GameRestart => false;}
  public class CCSGameRulesProxy {public bool IsValid {get;set;} = true; public CCSGameRules? GameRules {get;set;}}
  public class EventPlayerSpawn{public CCSPlayerController? Userid{get;set;}}
- public static class Listeners {public delegate void OnClientDisconnectPost(int slot); public delegate void OnMapStart(string map);}
+ public static class Listeners {public delegate void OnClientDisconnectPost(int slot); public delegate void OnMapStart(string map); public delegate void OnMapEnd();}
  public class BasePlugin {
  public virtual string ModuleAuthor=>"";public virtual string ModuleName=>"";public virtual string ModuleVersion=>"";
- public virtual void OnAllPluginsLoaded(bool b){} public virtual void Unload(bool b){}
+ public virtual void Load(bool b){} public virtual void OnAllPluginsLoaded(bool b){} public virtual void Unload(bool b){}
  public Dictionary<string,Action<CCSPlayerController?,CommandInfo>> Commands=new();
  public Action<EventPlayerSpawn> Spawn=_=>{};
  public Action<EventRoundStart> RoundStart=_=>{};
@@ -326,14 +330,24 @@ namespace CounterStrikeSharp.API {
  public static string LastSchema="";public static bool FailGetPlayers; public static List<CCSPlayerController> Players = new(); public static List<CCSPlayerController> GetPlayers()=>FailGetPlayers ? throw new Exception("Global Variables not initialized yet") : Players;public static void SetStateChanged(CCSPlayerController p,string c,string f)=>LastSchema=c+"."+f;}
  public static class Server {static Queue<Action> q=new();public static void NextFrame(Action f)=>q.Enqueue(f); public static void Drain(){while(q.TryDequeue(out var f))f();}}
 }
+namespace CounterStrikeSharp.API.Modules.Cvars
+{
+    public sealed class ConVar
+    {
+        public static ConVar? Find(string name) => name is "mp_halftime" or "mp_maxmoney" ? new() : null;
+        public T GetPrimitiveValue<T>() => typeof(T) == typeof(bool) ? (T)(object)false : (T)(object)16000;
+    }
+}
 namespace VipCoreApi {
  using CounterStrikeSharp.API.Core;
  public interface IVipCoreApi {
- public enum FeatureType{Hide}
+ public enum FeatureType{Toggle,Hide}
+ public enum FeatureState{Enabled,Disabled,NoAccess}
  event Action<CCSPlayerController>? OnPlayerSpawn;
  event Action<CCSPlayerController,string>? PlayerLoaded;
  event Action<CCSPlayerController,string>? PlayerRemoved;
- void RegisterFeature(VipFeatureBase f,FeatureType t);void UnRegisterFeature(VipFeatureBase f);
+ void RegisterFeature(VipFeatureBase f,FeatureType t = FeatureType.Toggle);void UnRegisterFeature(VipFeatureBase f);
+ IEnumerable<(string feature, object value)> GetAllRegisteredFeatures();
  }
  public class FakeApi:IVipCoreApi {
  public event Action<CCSPlayerController>? OnPlayerSpawn;
@@ -342,13 +356,16 @@ namespace VipCoreApi {
  public int Subscribers=>(OnPlayerSpawn?.GetInvocationList().Length??0)+(PlayerLoaded?.GetInvocationList().Length??0)+(PlayerRemoved?.GetInvocationList().Length??0);
  public void Spawn(CCSPlayerController p)=>OnPlayerSpawn?.Invoke(p);
  public void RegisterFeature(VipFeatureBase f,IVipCoreApi.FeatureType t){} public void UnRegisterFeature(VipFeatureBase f){}
+ public IEnumerable<(string feature, object value)> GetAllRegisteredFeatures() => [];
  }
  public abstract class VipFeatureBase {
  public IVipCoreApi Api;public abstract string Feature{get;}
  protected VipFeatureBase(IVipCoreApi api){Api=api;api.OnPlayerSpawn+=OnPlayerSpawn;api.PlayerLoaded+=OnPlayerLoaded;api.PlayerRemoved+=OnPlayerRemoved;}
  public virtual void OnPlayerSpawn(CCSPlayerController p){}public virtual void OnPlayerLoaded(CCSPlayerController p,string s){}public virtual void OnPlayerRemoved(CCSPlayerController p,string s){}
  public bool IsClientVip(CCSPlayerController p)=>p.IsVip;public bool PlayerHasFeature(CCSPlayerController p)=>p.HasFeature;
- public T GetFeatureValue<T>(CCSPlayerController p)=>(T)(object)p.FeatureEnabled;
+ public IVipCoreApi.FeatureState GetPlayerFeatureState(CCSPlayerController p) =>
+     p.FeatureEnabled ? IVipCoreApi.FeatureState.Enabled : IVipCoreApi.FeatureState.Disabled;
+ public T GetFeatureValue<T>(CCSPlayerController p) => Feature == "Money" ? (T)(object)"10000" : (T)(object)p.FeatureEnabled;
  public string GetTranslatedText(string s,params object[] x)=>s;public void PrintToChat(CCSPlayerController p,string s)=>p.PrintToChat(s);
  }
 }
