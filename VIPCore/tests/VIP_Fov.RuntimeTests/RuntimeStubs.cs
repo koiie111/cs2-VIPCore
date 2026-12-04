@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Menu;
+using CounterStrikeSharp.API.Modules.Commands;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
 
@@ -26,6 +27,7 @@ namespace CounterStrikeSharp.API.Core
 
     // The old event is included so the same measurement driver can run against v1.0.1.
     public enum HookResult { Continue }
+    public enum HookMode { Post }
     public sealed class GameEventInfo;
     public sealed class EventPlayerDisconnect { public CCSPlayerController? Userid { get; init; } }
 
@@ -33,6 +35,16 @@ namespace CounterStrikeSharp.API.Core
     {
         private readonly Dictionary<Type, Delegate> _listeners = [];
         public int ListenerCount => _listeners.Count;
+        private Func<CCSPlayerController?, CommandInfo, HookResult>? _reload;
+        public bool ListensForReload => _reload != null;
+        public void AddCommandListener(string cmd, Func<CCSPlayerController?, CommandInfo, HookResult> callback, HookMode mode)
+        {
+            if (cmd != "css_vip_reload" || mode != HookMode.Post) throw new ArgumentException(cmd);
+            _reload += callback;
+        }
+        public void RemoveCommandListener(string cmd, Func<CCSPlayerController?, CommandInfo, HookResult> callback, HookMode mode) =>
+            _reload -= callback;
+        public void ReloadConfig() => _reload?.Invoke(null, new());
         public abstract string ModuleAuthor { get; }
         public abstract string ModuleName { get; }
         public abstract string ModuleVersion { get; }
@@ -54,11 +66,13 @@ namespace CounterStrikeSharp.API.Core
             ((Listeners.OnClientDisconnect?)_listeners.GetValueOrDefault(typeof(Listeners.OnClientDisconnect)))?.Invoke(slot);
     }
 
+    public sealed record AuthorizedId(ulong SteamId64);
     public sealed class CCSPlayerController(int slot, ulong steamId)
     {
         private uint _desiredFov = 90;
 
         public int Slot { get; } = slot;
+        public AuthorizedId? AuthorizedSteamID { get; init; }
         public int SteamIdReads { get; private set; }
         public ulong SteamID
         {
@@ -81,6 +95,15 @@ namespace CounterStrikeSharp.API.Core.Capabilities
     {
         public static Dictionary<string, Func<T?>> Providers { get; } = [];
         public T? Get() => Providers[name]();
+    }
+}
+
+namespace CounterStrikeSharp.API.Modules.Commands { public sealed class CommandInfo; }
+namespace CounterStrikeSharp.API.Modules.Admin
+{
+    public static class AdminManager
+    {
+        public static bool PlayerHasPermissions(CCSPlayerController player, string permission) => false;
     }
 }
 
@@ -143,7 +166,7 @@ namespace VipCoreApi
         public bool PlayerHasFeature(CCSPlayerController player) => Boundary.HasFeature();
         public T GetPlayerCookie<T>(ulong id, string key) => Boundary.ReadCookie<T>(id, key);
         public void SetPlayerCookie<T>(ulong id, string key, T value) => Boundary.WriteCookie(id, key, value);
-        public T GetFeatureValue<T>(CCSPlayerController player) => (T)(object)Boundary.Options;
+        public T GetFeatureValue<T>(CCSPlayerController player) => (T)(object)Boundary.ReadOptions();
         private protected TestMenu CreateMenu(string title) => Boundary.Menu = new TestMenu();
         public string GetTranslatedText(string key, params object[] args) =>
             args.Length == 0 ? key : $"{key} {args[0]}";
@@ -164,6 +187,8 @@ internal sealed class TestApi : IVipCoreApi
 
     public Dictionary<ulong, object> Cookies { get; } = [];
     public List<int> Options { get; } = [80, 120, 137, 0];
+    public int OptionReads { get; private set; }
+    public List<int> ReadOptions() { OptionReads++; return Options; }
     public VipFeatureBase? Registered { get; private set; }
     public TestMenu? Menu { get; set; }
     public bool FailRegistration { get; set; }
@@ -175,8 +200,13 @@ internal sealed class TestApi : IVipCoreApi
     public int CookieReads { get; private set; }
     public int CookieWrites { get; private set; }
 
-    public void Spawn(CCSPlayerController player) => OnPlayerSpawn?.Invoke(player);
+    public void Spawn(CCSPlayerController player)
+    {
+        SpawnCalls += Subscribers.Spawn;
+        OnPlayerSpawn?.Invoke(player);
+    }
     public void Load(CCSPlayerController player) => PlayerLoaded?.Invoke(player, "test");
+    public void Remove(CCSPlayerController player) => PlayerRemoved?.Invoke(player, "test");
     public TestMenu OpenMenu(CCSPlayerController player)
     {
         Registered!.OnSelectItem(player, FeatureState.Enabled);
@@ -209,7 +239,6 @@ internal sealed class TestApi : IVipCoreApi
 
     public bool HasFeature()
     {
-        SpawnCalls++;
         return Access && !ForcedDisabled;
     }
 

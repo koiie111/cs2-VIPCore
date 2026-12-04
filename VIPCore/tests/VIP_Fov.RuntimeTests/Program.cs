@@ -16,6 +16,8 @@ if (args is ["--measure"])
     (ExistingCookie, "old JSON and managed cookie, external field reset"),
     (Menu, "menu order, controller, disable, reconnect, custom values and zero"),
     (Access, "access changes and VIP loss during spawn delay"),
+    (StaleMenu, "open menu after group change, option removal, forced disable or VIP removal"),
+    (GroupOptions, "authorized cookie owner, group options and live config reload"),
     (Disconnect, "slot reuse and lazy initialization"),
     (Lifecycle, "duplicate load, missing API, partial failure, and stale menu")
 ];
@@ -131,7 +133,6 @@ static void Access()
     delayed.Cookies[1] = 120u;
     delayed.Load(delayedPlayer);
     delayed.ActiveVip = false;
-    delayed.Access = false;
     delayedPlayer.DesiredFOV = 120;
     delayed.Spawn(delayedPlayer);
     Equal(90u, delayedPlayer.DesiredFOV);
@@ -139,8 +140,38 @@ static void Access()
     Equal(0, delayed.CookieWrites);
     delayed.ActiveVip = true;
     delayed.Spawn(delayedPlayer);
+    Equal(120u, delayedPlayer.DesiredFOV);
+    delayed.Access = false;
+    delayed.Spawn(delayedPlayer);
     Equal(90u, delayed.Cookies[1]);
     Equal(1, delayed.CookieWrites);
+}
+
+static void StaleMenu()
+{
+    var (api, _, player) = Start();
+    api.Cookies[1] = 120u;
+    api.Spawn(player);
+    var menu = api.OpenMenu(player);
+    api.Options.Remove(137);
+    menu.Select("137", player);
+    api.Access = false;
+    menu.Select("80", player);
+    api.Access = true;
+    api.ForcedDisabled = true;
+    menu.Select("80", player);
+    Equal(120u, player.DesiredFOV);
+    Equal(1, player.NetworkMarks);
+
+    api.Remove(player);
+    api.ActiveVip = false;
+    api.ForcedDisabled = false;
+    menu.Select("80", player);
+    Equal(90u, player.DesiredFOV);
+    Equal(2, player.NetworkMarks);
+    Equal(120u, api.Cookies[1]);
+    Equal(0, api.CookieWrites);
+    Equal(0, player.Chat.Count);
 }
 
 static void Disconnect()
@@ -159,6 +190,30 @@ static void Disconnect()
     Equal(true, api.OpenMenu(next).Options.Single(option => option.Text == "80").Disabled);
     api.Spawn(next);
     Equal(80u, next.DesiredFOV);
+}
+
+static void GroupOptions()
+{
+    var (api, plugin, _) = Start();
+    var player = new CCSPlayerController(2, 1) { AuthorizedSteamID = new(7) };
+    api.Cookies[1] = 80u;
+    api.Cookies[7] = 120u;
+    RepeatSpawn(api, player);
+    Equal(120u, player.DesiredFOV);
+    Equal(1, api.OptionReads);
+    api.Options.Remove(120);
+    plugin.ReloadConfig();
+    RepeatSpawn(api, player);
+    Equal(90u, player.DesiredFOV);
+    Equal(2, api.OptionReads);
+    Equal(120u, api.Cookies[7]);
+    api.Options.Add(120);
+    api.Load(player);
+    api.Spawn(player);
+    Equal(120u, player.DesiredFOV);
+    api.OpenMenu(player).Select("137", player);
+    Equal(137u, api.Cookies[7]);
+    Equal(80u, api.Cookies[1]);
 }
 
 static void Lifecycle()
@@ -193,7 +248,8 @@ static void Lifecycle()
         var duplicate = new VipFov();
         duplicate.OnAllPluginsLoaded(true);
         duplicate.Unload(true);
-        Equal((1, 1, 0), api.Subscribers);
+        Equal((1, 1, 1), api.Subscribers);
+        Equal(true, plugin.ListensForReload);
         Equal(1, plugin.ListenerCount);
 
         var feature = api.Registered!;
@@ -201,6 +257,7 @@ static void Lifecycle()
         plugin.Unload(true);
         plugin.Unload(true);
         Equal((0, 0, 0), api.Subscribers);
+        Equal(false, plugin.ListensForReload);
         Equal<VipFeatureBase?>(null, api.Registered);
         Equal(0, plugin.ListenerCount);
         var before = (api.CookieWrites, player.NetworkMarks, player.Chat.Count, api.SpawnCalls);
