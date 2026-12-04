@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <!-- Release identity lets live servers load the update when their loader retains the old assembly. -->
-    <AssemblyName>VIP_Tag_4ill_1_3</AssemblyName>
+    <AssemblyName>VIP_Tag_4ill_1_3_1</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -29,5 +29,10 @@
     <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(TargetDir)VIP_Tag.dll" />
     <Copy SourceFiles="$(TargetDir)$(AssemblyName).deps.json" DestinationFiles="$(TargetDir)VIP_Tag.deps.json" />
     <Copy SourceFiles="$(TargetDir)$(AssemblyName).pdb" DestinationFiles="$(TargetDir)VIP_Tag.pdb" Condition="Exists('$(TargetDir)$(AssemblyName).pdb')" />
+  </Target>
+  <Target Name="CopyStartupEntryPointToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).dll" DestinationFiles="$(PublishDir)VIP_Tag.dll" />
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).deps.json" DestinationFiles="$(PublishDir)VIP_Tag.deps.json" />
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).pdb" DestinationFiles="$(PublishDir)VIP_Tag.pdb" Condition="Exists('$(PublishDir)$(AssemblyName).pdb')" />
   </Target>
 </Project>

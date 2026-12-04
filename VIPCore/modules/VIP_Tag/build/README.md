@@ -92,12 +92,12 @@ Add `"TagMessageColor": "Р¦РІРµС‚ СЃРѕРѕР±С‰РµРЅРёР�
 
 # Updating a live server
 
-This release has a distinct assembly identity, `VIP_Tag_4ill_1_3`, for hosts whose .NET loader
+This release has a distinct assembly identity, `VIP_Tag_4ill_1_3_1`, for hosts whose .NET loader
 retains the previous `VIP_Tag` assembly. The build emits both the conventional `VIP_Tag.dll`
 auto-load entry point and the release-specific DLL. They contain the same module; only load one.
 
 When updating live, unload the old Tag plugin by its numeric ID, install the package, reload the
-VIPCore config, and load `plugins/VIP_Tag/VIP_Tag_4ill_1_3.dll`. Run `css_vip_reload` after the
+VIPCore config, and load `plugins/VIP_Tag/VIP_Tag_4ill_1_3_1.dll`. Run `css_vip_reload` after the
 swap too: VIPCore's `UnRegisterFeature` removes old feature values from its in-memory config.
 After a process restart, the usual `VIP_Tag/VIP_Tag.dll` entry point is auto-loaded; the extra
 release DLL is not a second auto-load entry point. Future hot releases must use a new release identity.

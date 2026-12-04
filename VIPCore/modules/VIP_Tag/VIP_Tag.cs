@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
@@ -7,6 +8,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 using CS2_SimpleAdminApi;
 using Microsoft.Extensions.Logging;
 using VipCoreApi;
+using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 using static VipCoreApi.IVipCoreApi;
 
 namespace VIP_Tag;
@@ -15,12 +17,14 @@ public class VIPTag : BasePlugin
 {
     public override string ModuleAuthor => "Toil";
     public override string ModuleName => "[VIP] Tag";
-    public override string ModuleVersion => "1.3.0-4ill";
+    public override string ModuleVersion => "1.3.1-4ill";
 
     private IVipCoreApi? _api;
     private Tag? _tag;
     private TagColor? _color;
     private TagColor? _messageColor;
+    private Timer? _providerRetry;
+    private bool _stopped;
 
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
 
@@ -30,43 +34,87 @@ public class VIPTag : BasePlugin
 
     private void Initialize()
     {
-        if (_api != null) return;
-        _api = PluginCapability.Get();
-        if (_api == null) return;
+        if (_stopped || _api != null) return;
+        try
+        {
+            _api = PluginCapability.Get();
+        }
+        catch (KeyNotFoundException)
+        {
+            // CounterStrikeSharp 1.0.376 throws until a provider is registered.
+        }
+
+        if (_api == null)
+        {
+            _providerRetry ??= AddTimer(5f, Initialize, CounterStrikeSharp.API.Modules.Timers.TimerFlags.REPEAT);
+            return;
+        }
+
+        StopProviderRetry();
         _api.OnCoreReady += RegisterFeatures;
         RegisterFeatures();
     }
 
     private void RegisterFeatures()
     {
-        if (_api == null || _tag != null) return;
+        if (_stopped || _api == null || _tag != null) return;
         _tag = new Tag(this, _api);
-        _color = new TagColor(_api);
-        _messageColor = new TagColor(_api, "TagMessageColor", "4ill_tag_message_color", "Цвет сообщений в чате");
+        _color = new TagColor(_api) { Configuration = _tag.Configuration };
+        _messageColor = new TagColor(_api, "TagMessageColor", "4ill_tag_message_color", "Цвет сообщений в чате")
+        {
+            Configuration = _tag.Configuration
+        };
         _api.RegisterFeature(_tag, FeatureType.Toggle);
         _api.RegisterFeature(_color, FeatureType.Selectable);
         _api.RegisterFeature(_messageColor, FeatureType.Selectable);
-        // VIPCore builds online users' feature states on authorization, not on module registration.
+        Server.NextWorldUpdate(RefreshOnlineFeatureStates);
+    }
+
+    private void RefreshOnlineFeatureStates()
+    {
+        if (_stopped || _api is not { } api) return;
+
         foreach (var player in Utilities.GetPlayers())
-            if (player is { IsValid: true, IsBot: false } && _api.IsClientVip(player))
+        {
+            if (player is not { IsValid: true, IsBot: false, IsHLTV: false } || !api.IsClientVip(player))
+                continue;
+
+            if (NeedsState("Tag") || NeedsState("TagColor") || NeedsState("TagMessageColor"))
                 Server.ExecuteCommand($"css_reload_vip_player {player.SteamID}");
+
+            bool NeedsState(string feature) => api.PlayerHasFeature(player, feature) &&
+                api.GetPlayerFeatureState(player, feature) == FeatureState.NoAccess;
+        }
+    }
+
+    private void StopProviderRetry()
+    {
+        if (_providerRetry is not { } timer) return;
+        timer.Kill();
+        Timers.Remove(timer);
+        _providerRetry = null;
     }
 
     public override void Unload(bool hotReload)
     {
+        _stopped = true;
+        StopProviderRetry();
         if (_api == null) return;
         _api.OnCoreReady -= RegisterFeatures;
+        if (_tag != null)
+        {
+            _tag.Configuration.Dispose();
+            RemoveFeature(_tag);
+        }
         if (_messageColor != null) RemoveFeature(_messageColor);
         if (_color != null) RemoveFeature(_color);
-        if (_tag != null) RemoveFeature(_tag);
     }
 
     private void RemoveFeature(VipFeatureBase feature)
     {
-        _api!.OnPlayerSpawn -= feature.OnPlayerSpawn;
-        _api.PlayerLoaded -= feature.OnPlayerLoaded;
-        _api.PlayerRemoved -= feature.OnPlayerRemoved;
-        _api.UnRegisterFeature(feature);
+        if (feature is Tag)
+            _api!.OnPlayerSpawn -= feature.OnPlayerSpawn;
+        _api!.UnRegisterFeature(feature);
     }
 }
 
@@ -98,9 +146,10 @@ public class Tag : VipFeatureBase
 
     private readonly VIPTag _plugin;
     private readonly IVipCoreApi _core;
+    internal TagConfiguration Configuration { get; }
 
     // Gag/silence sources, auto-detected at load. Any, all, or none may be present.
-    private ICS2_SimpleAdminApi? _simpleAdmin;
+    private Func<CCSPlayerController, bool>? _simpleAdmin;
     private AdminPlusGagReader? _adminPlus;
     private IksAdminGagReader? _iksAdmin;
 
@@ -108,6 +157,9 @@ public class Tag : VipFeatureBase
     {
         _plugin = vipTag;
         _core = api;
+        api.PlayerLoaded -= OnPlayerLoaded;
+        api.PlayerRemoved -= OnPlayerRemoved;
+        Configuration = new TagConfiguration(api);
 
         // Standalone chat tag (no ChatManager): own the chat hook and render the coloured line.
         vipTag.AddCommandListener("say", OnSay, HookMode.Pre);
@@ -126,7 +178,7 @@ public class Tag : VipFeatureBase
     /// </summary>
     private void DetectGagBackends()
     {
-        try { _simpleAdmin = ICS2_SimpleAdminApi.PluginCapability.Get(); }
+        try { _simpleAdmin = GetSimpleAdminCheck(); }
         catch { _simpleAdmin = null; }
 
         _iksAdmin = IksAdminGagReader.TryCreate();
@@ -160,9 +212,7 @@ public class Tag : VipFeatureBase
         {
             try
             {
-                var status = _simpleAdmin.GetPlayerMuteStatus(player);
-                if (HasActivePenalty(status, PenaltyType.Gag) || HasActivePenalty(status, PenaltyType.Silence))
-                    return true;
+                if (_simpleAdmin(player)) return true;
             }
             catch { /* ignore and fall through */ }
         }
@@ -176,12 +226,31 @@ public class Tag : VipFeatureBase
         return false;
     }
 
+    // Keep references to the optional assembly out of the caller's JIT compilation.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Func<CCSPlayerController, bool>? GetSimpleAdminCheck()
+    {
+        var api = ICS2_SimpleAdminApi.PluginCapability.Get();
+        if (api == null) return null;
+
+        return player =>
+        {
+            var status = api.GetPlayerMuteStatus(player);
+            var now = DateTime.UtcNow;
+            return HasActivePenalty(status, PenaltyType.Gag, now) ||
+                HasActivePenalty(status, PenaltyType.Silence, now);
+        };
+    }
+
     private static bool HasActivePenalty(
         Dictionary<PenaltyType, List<(DateTime EndDateTime, int Duration, bool Passed)>> status,
-        PenaltyType type)
+        PenaltyType type, DateTime now)
     {
         if (!status.TryGetValue(type, out var list)) return false;
-        return list.Any(p => !p.Passed && (p.Duration == 0 || p.EndDateTime > DateTime.UtcNow));
+        foreach (var penalty in list)
+            if (!penalty.Passed && (penalty.Duration == 0 || penalty.EndDateTime > now))
+                return true;
+        return false;
     }
 
     // --- Toggle from the !vip menu ------------------------------------------------------------
@@ -218,34 +287,31 @@ public class Tag : VipFeatureBase
         if (IsChatBlocked(player))
             return HookResult.Handled;
 
-        var tag = GetTag(player);
-        if (tag == null || string.IsNullOrEmpty(tag.ChatTag))
+        var group = Configuration.GetGroup(player);
+        var tag = group?.GetTag(player);
+        if (tag == null || string.IsNullOrEmpty(tag.Value.ChatTag))
             return HookResult.Continue;
 
         var team = player.Team;
-        var selected = _core.PlayerHasFeature(player, "TagColor")
-            ? GetPlayerCookie<string>(player.SteamID, "4ill_tag_color") : null;
-        // Revalidate saved choices after a downgrade or a palette change.
-        var allowed = _core.PlayerHasFeature(player, "TagColor")
-            ? _core.GetFeatureValue<List<string>>(player, "TagColor") : null;
-        if (selected == null || allowed == null || !allowed.Contains(selected)) selected = null;
-        var tagColor = TagColors.ColorChar(selected ?? tag.ColorTag, team);
-        var nameColor = TagColors.ColorChar(selected ?? tag.NameColor, team);
-        var messagePalette = _core.PlayerHasFeature(player, "TagMessageColor")
-            ? _core.GetFeatureValue<List<string>>(player, "TagMessageColor") : null;
-        var selectedMessage = messagePalette != null
-            ? GetPlayerCookie<string>(player.SteamID, "4ill_tag_message_color") : null;
-        if (selectedMessage == null || messagePalette == null || !messagePalette.Contains(selectedMessage))
-            selectedMessage = null;
-        var msgColor = TagColors.ColorChar(selectedMessage ?? tag.MessageColor, team);
-
-        var line = $" {tagColor}{tag.ChatTag} {nameColor}{player.PlayerName}{ChatColors.Default}: {msgColor}{message}";
+        var selected = ReadColor(player, group!, "TagColor", "4ill_tag_color");
+        var selectedMessage = ReadColor(player, group!, "TagMessageColor", "4ill_tag_message_color");
+        var tagColor = (selected ?? tag.TagColor).ForTeam(team);
+        var nameColor = (selected ?? tag.NameColor).ForTeam(team);
+        var msgColor = (selectedMessage ?? tag.MessageColor).ForTeam(team);
+        var line = $" {tagColor}{tag.Value.ChatTag} {nameColor}{player.PlayerName}{ChatColors.Default}: {msgColor}{message}";
 
         if (teamOnly)
         {
-            foreach (var receiver in Utilities.GetPlayers())
-                if (receiver is { IsValid: true, IsBot: false } && receiver.Team == player.Team)
+            var maxPlayers = Server.MaxPlayers;
+            for (var slot = 0; slot < maxPlayers; slot++)
+            {
+                if (Utilities.GetPlayerFromSlot(slot) is not
+                    { IsValid: true, Connected: PlayerConnectedState.Connected, IsBot: false } receiver)
+                    continue;
+
+                if (receiver.Handle == player.Handle || receiver.Team == team)
                     receiver.PrintToChat(line);
+            }
         }
         else
         {
@@ -256,14 +322,25 @@ public class Tag : VipFeatureBase
         return HookResult.Handled;
     }
 
+    private TagConfiguration.ChatColor? ReadColor(CCSPlayerController player, TagConfiguration.Group group,
+        string feature, string cookie)
+    {
+        if (!_core.PlayerHasFeature(player, feature)) return null;
+        var selected = GetPlayerCookie<string>(player.SteamID, cookie);
+        if (selected == null) return null;
+        var palette = group.GetPalette(player, feature);
+        return palette != null && palette.Colors.TryGetValue(selected, out var color) ? color : null;
+    }
+
     // --- Scoreboard tag -----------------------------------------------------------------------
 
     private void ApplyScoreboard(CCSPlayerController player)
     {
         if (player is not { IsValid: true } || player.IsBot || player.IsHLTV) return;
 
-        var tag = IsTagEnabled(player) ? GetTag(player) : null;
-        var clan = tag?.ScoreboardTag ?? string.Empty;
+        var tag = IsTagEnabled(player) ? Configuration.GetGroup(player)?.GetTag(player) : null;
+        var clan = tag?.Value.ScoreboardTag ?? string.Empty;
+        if (string.Equals(player.Clan, clan, StringComparison.Ordinal)) return;
 
         player.Clan = clan;
         Utilities.SetStateChanged(player, "CCSPlayerController", "m_szClan");
@@ -274,27 +351,21 @@ public class Tag : VipFeatureBase
         ApplyScoreboard(player);
     }
 
-    private TagValue? GetTag(CCSPlayerController player)
-    {
-        try { return GetFeatureValue<TagValue>(player); }
-        catch { return null; }
-    }
-
     /// <summary>
     /// True when the message starts with a chat command trigger, read from CounterStrikeSharp's
     /// own core.json (PublicChatTrigger / SilentChatTrigger).
     /// </summary>
     private static bool IsChatTrigger(string message)
     {
-        var trimmed = message.TrimStart();
+        var trimmed = message.AsSpan().TrimStart();
         if (trimmed.Length == 0) return false;
 
         foreach (var trigger in CoreConfig.PublicChatTrigger)
-            if (!string.IsNullOrEmpty(trigger) && trimmed.StartsWith(trigger, StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(trigger) && trimmed.StartsWith(trigger.AsSpan(), StringComparison.Ordinal))
                 return true;
 
         foreach (var trigger in CoreConfig.SilentChatTrigger)
-            if (!string.IsNullOrEmpty(trigger) && trimmed.StartsWith(trigger, StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(trigger) && trimmed.StartsWith(trigger.AsSpan(), StringComparison.Ordinal))
                 return true;
 
         return false;
@@ -316,28 +387,45 @@ public class Tag : VipFeatureBase
 
 
 /// <summary>Optional premium palette; the separate Tag toggle remains available.</summary>
-public class TagColor(IVipCoreApi api, string feature = "TagColor",
-    string cookieKey = "4ill_tag_color", string title = "Цвет тега и ника в чате") : VipFeatureBase(api)
+public class TagColor : VipFeatureBase
 {
-    public override string Feature => feature;
+    private readonly string _cookieKey;
+    private readonly string _title;
+    internal TagConfiguration? Configuration { get; init; }
+    public override string Feature { get; }
+
+    public TagColor(IVipCoreApi api, string feature = "TagColor",
+        string cookieKey = "4ill_tag_color", string title = "Цвет тега и ника в чате") : base(api)
+    {
+        Feature = feature;
+        _cookieKey = cookieKey;
+        _title = title;
+        api.OnPlayerSpawn -= OnPlayerSpawn;
+        api.PlayerLoaded -= OnPlayerLoaded;
+        api.PlayerRemoved -= OnPlayerRemoved;
+    }
+
+    private List<string>? GetColors(CCSPlayerController player) => Configuration == null
+        ? GetFeatureValue<List<string>>(player)
+        : Configuration.GetGroup(player)?.GetPalette(player, Feature)?.Names;
 
     public override void OnSelectItem(CCSPlayerController player, FeatureState state)
     {
         if (!PlayerHasFeature(player)) return;
-        var colors = GetFeatureValue<List<string>>(player);
+        var colors = GetColors(player);
         if (colors == null) return;
-        var menu = CreateMenu(title);
+        var menu = CreateMenu(_title);
         menu.AddMenuOption("По умолчанию", (controller, _) =>
         {
             if (PlayerHasFeature(controller))
-                SetPlayerCookie(controller.SteamID, cookieKey, "");
+                SetPlayerCookie(controller.SteamID, _cookieKey, "");
         });
         foreach (var color in colors.Distinct())
         {
-            menu.AddMenuOption(ColorLabel(color), (controller, _) =>
+            menu.AddMenuOption(ColorLabel(color) ?? string.Empty, (controller, _) =>
             {
-                if (PlayerHasFeature(controller) && GetFeatureValue<List<string>>(controller).Contains(color))
-                    SetPlayerCookie(controller.SteamID, cookieKey, color);
+                if (PlayerHasFeature(controller) && GetColors(controller)?.Contains(color) == true)
+                    SetPlayerCookie(controller.SteamID, _cookieKey, color);
             });
         }
         menu.Open(player);
