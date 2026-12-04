@@ -1,4 +1,6 @@
 using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Utils;
+using System.Runtime.CompilerServices;
 using static VipCoreApi.IVipCoreApi;
 
 namespace CounterStrikeSharp.API
@@ -43,28 +45,43 @@ namespace CounterStrikeSharp.API.Core
 
     public sealed class CCSPlayerController
     {
+        private static readonly Dictionary<nint, CCSPlayerController> Controllers = new();
+        private readonly nint _handle;
+        public CCSPlayerController()
+        {
+            _handle = Controllers.Count + 1;
+            Controllers.Add(_handle, this);
+        }
+        internal static CCSPlayerController Resolve(nint handle) => Controllers[handle];
+        public nint Handle => IsValid ? _handle : 0;
         public int Slot { get; init; }
         public bool IsValid = true;
         public static int AliveChecks;
         private bool _alive = true;
-        public bool PawnIsAlive
+        public ref bool PawnIsAlive
         {
-            get { AliveChecks++; return _alive; }
-            set => _alive = value;
+            get { AliveChecks++; return ref _alive; }
         }
         public bool IsBot;
         public bool IsHLTV;
         public PlayerConnectedState Connected;
-        public readonly PawnHandle PlayerPawn = new();
+        public readonly CHandle<CCSPlayerPawn> PlayerPawn = new();
     }
 
-    public sealed class PawnHandle
+    public sealed class CCSPlayerPawn
     {
-        public Pawn? Value = new();
-    }
-
-    public sealed class Pawn
-    {
+        private static readonly Dictionary<int, CCSPlayerPawn> Pawns = new();
+        private static int _nextIndex;
+        private static int _nextSerial;
+        public CCSPlayerPawn(int? index = null)
+        {
+            Index = index ?? ++_nextIndex;
+            Serial = ++_nextSerial;
+            Pawns[Index] = this;
+        }
+        public int Index { get; }
+        public int Serial { get; }
+        internal static CCSPlayerPawn? Resolve(int index) => Pawns.GetValueOrDefault(index);
         public bool IsValid = true;
         public float VelocityModifier = 1;
     }
@@ -97,6 +114,63 @@ namespace CounterStrikeSharp.API.Core
         public Modules.Timers.Timer AddTimer(float interval, Action callback, Modules.Timers.TimerFlags flags) =>
             RetryTimer = new(callback);
         public T Listener<T>() where T : Delegate => (T)_listeners[typeof(T)];
+    }
+}
+
+namespace CounterStrikeSharp.API.Modules.Utils
+{
+    public sealed class CHandle<T>
+    {
+        private int _index;
+        private int _serial;
+
+        public CHandle() => Value = new CCSPlayerPawn();
+
+        public CCSPlayerPawn? Value
+        {
+            get => CCSPlayerPawn.Resolve(_index) is { } pawn && pawn.Serial == _serial ? pawn : null;
+            set
+            {
+                _index = value?.Index ?? 0;
+                _serial = value?.Serial ?? 0;
+            }
+        }
+    }
+}
+
+namespace CounterStrikeSharp.API.Modules.Entities
+{
+    public static class EntitySystem
+    {
+        public static nint? GetEntityByHandle(CHandle<CCSPlayerPawn> handle) =>
+            handle.Value is { IsValid: true } pawn ? pawn.Index : null;
+    }
+}
+
+namespace CounterStrikeSharp.API.Modules.Memory
+{
+    public static class Schema
+    {
+        public static ref T GetRef<T>(nint address, string className, string memberName)
+        {
+            switch (className, memberName)
+            {
+                case ("CBasePlayerController", "m_iConnected") when typeof(T) == typeof(PlayerConnectedState):
+                    return ref Unsafe.As<PlayerConnectedState, T>(ref CCSPlayerController.Resolve(address).Connected);
+                case ("CCSPlayerController", "m_bPawnIsAlive") when typeof(T) == typeof(bool):
+                    return ref Unsafe.As<bool, T>(ref CCSPlayerController.Resolve(address).PawnIsAlive);
+                case ("CCSPlayerPawn", "m_flVelocityModifier") when typeof(T) == typeof(float):
+                    return ref Unsafe.As<float, T>(ref CCSPlayerPawn.Resolve((int)address)!.VelocityModifier);
+                default:
+                    throw new ArgumentException($"Unexpected schema lookup {className}.{memberName}");
+            }
+        }
+
+        public static T GetDeclaredClass<T>(nint address, string className, string memberName) =>
+            (className, memberName) == ("CCSPlayerController", "m_hPlayerPawn")
+                && CCSPlayerController.Resolve(address).PlayerPawn is T handle
+                ? handle
+                : throw new ArgumentException($"Unexpected schema lookup {className}.{memberName}");
     }
 }
 

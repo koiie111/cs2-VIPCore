@@ -42,20 +42,29 @@ tick();
 Require(pawn.VelocityModifier == 1, "Restore toggle even while core is disabled");
 api.Checks = 0;
 tick();
+Require(api.Checks == 0 && pawn.VelocityModifier == 1, "Skip VIP checks at exactly one");
 pawn.VelocityModifier = 1.2f;
 tick();
 Require(api.Checks == 0 && pawn.VelocityModifier == 1.2f, "Skip VIP checks and writes at or above one");
 pawn.VelocityModifier = float.NaN;
 tick();
-Require(float.IsNaN(pawn.VelocityModifier), "Preserve NaN");
+Require(api.Checks == 0 && float.IsNaN(pawn.VelocityModifier), "Preserve NaN and skip VIP checks");
 
 pawn.VelocityModifier = 0.5f;
 player.PawnIsAlive = false;
 tick();
 Require(pawn.VelocityModifier == 0.5f, "Dead player");
 player.PawnIsAlive = true;
-player.PlayerPawn.Value = new Pawn { VelocityModifier = 0.4f, IsValid = false };
-var newPawn = player.PlayerPawn.Value;
+player.PlayerPawn.Value = null;
+tick();
+Require(pawn.VelocityModifier == 0.5f, "Missing pawn leaves the previous pawn untouched");
+var newPawn = new CCSPlayerPawn(pawn.Index) { VelocityModifier = 0.4f };
+player.PlayerPawn.Value = pawn;
+tick();
+Require(pawn.VelocityModifier == 0.5f && newPawn.VelocityModifier == 0.4f,
+    "A stale serial cannot resolve a valid entity at the same index");
+player.PlayerPawn.Value = newPawn;
+newPawn.IsValid = false;
 tick();
 Require(newPawn.VelocityModifier == 0.4f, "Invalid replacement pawn");
 newPawn.IsValid = true;
@@ -63,6 +72,11 @@ player.Connected = PlayerConnectedState.Disconnected;
 tick();
 Require(newPawn.VelocityModifier == 0.4f, "Disconnected controller");
 player.Connected = PlayerConnectedState.Connected;
+api.CoreEnabled = false;
+api.Checks = 0;
+tick();
+Require(api.Checks == 1 && newPawn.VelocityModifier == 0.4f, "Disabled core short-circuits access checks");
+api.CoreEnabled = true;
 api.FeatureAllowed = false;
 tick();
 Require(newPawn.VelocityModifier == 0.4f, "Live access revoked");
@@ -185,7 +199,7 @@ foreach (var (count, vips, active, slowed) in new[]
         if (previous != null) api.Removed(previous);
     Array.Clear(Utilities.Players);
     api.States.Clear();
-    var slowedPawns = new Pawn[slowed];
+    var slowedPawns = new CCSPlayerPawn[slowed];
     for (var slot = 0; slot < count; slot++)
     {
         var client = Utilities.Players[slot] = new CCSPlayerController { Slot = slot };
