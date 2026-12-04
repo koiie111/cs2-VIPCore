@@ -10,7 +10,7 @@ public class VipFastDefuse : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] Fast Defuse";
-    public override string ModuleVersion => "v1.0.0";
+    public override string ModuleVersion => "v1.0.1";
 
     private IVipCoreApi? _api;
     private FastDefuse _fastDefuse;
@@ -49,7 +49,8 @@ public class FastDefuse : VipFeatureBase
             if (!IsClientVip(player) || !PlayerHasFeature(player) || GetPlayerFeatureState(player) is not FeatureState.Enabled || !player.PawnIsAlive) return HookResult.Continue;
             
             var featureValue = GetFeatureValue<float>(player);
-            var bomb = Utilities.FindAllEntitiesByDesignerName<CPlantedC4>("planted_c4").First();
+            var bomb = Utilities.FindAllEntitiesByDesignerName<CPlantedC4>("planted_c4").FirstOrDefault();
+            if (bomb == null) return HookResult.Continue;
             
             Server.NextFrame(() =>
             {
