@@ -1,4 +1,5 @@
-﻿using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API;
+using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Modules.Commands;
 using VipCoreApi;
@@ -10,9 +11,9 @@ public class VipResetDeaths : BasePlugin
 {
     public override string ModuleAuthor => "WodiX";
     public override string ModuleName => "[VIP] ResetDeaths";
-    public override string ModuleVersion => "v1.0.0";
+    public override string ModuleVersion => "v1.0.3";
 
-    private ResetDeaths _resetDeaths;
+    private ResetDeaths? _resetDeaths;
     private IVipCoreApi? _api;
     
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
@@ -22,16 +23,26 @@ public class VipResetDeaths : BasePlugin
         _api = PluginCapability.Get();
         if (_api == null) return;
 
-        _api.OnCoreReady += () =>
-        {
-            _resetDeaths = new ResetDeaths(this, _api);
-            _api.RegisterFeature(_resetDeaths);
-        };
+        _api.OnCoreReady += RegisterResetDeaths;
+        // VIPCore may already be ready when this module is loaded on a live server.
+        RegisterResetDeaths();
     }
-    
+
+    private void RegisterResetDeaths()
+    {
+        if (_api == null || _resetDeaths != null) return;
+        _resetDeaths = new ResetDeaths(this, _api);
+        _api.RegisterFeature(_resetDeaths);
+    }
+
     public override void Unload(bool hotReload)
     {
-        _api?.UnRegisterFeature(_resetDeaths);
+        if (_api != null)
+        {
+            _api.OnCoreReady -= RegisterResetDeaths;
+            if (_resetDeaths != null) _api.UnRegisterFeature(_resetDeaths);
+        }
+        _resetDeaths = null;
     }
 }
 
@@ -41,6 +52,11 @@ public class ResetDeaths : VipFeatureBase
 
     public ResetDeaths(VipResetDeaths vipResetDeaths, IVipCoreApi api) : base(api)
     {
+        // VipFeatureBase subscribes to these events even when the handlers are empty.
+        api.OnPlayerSpawn -= OnPlayerSpawn;
+        api.PlayerLoaded -= OnPlayerLoaded;
+        api.PlayerRemoved -= OnPlayerRemoved;
+
         vipResetDeaths.AddCommand("css_rd", "ResetDeaths", OnResetDeathsCommand);
         vipResetDeaths.AddCommand("css_resetdeaths", "ResetDeaths", OnResetDeathsCommand);
         vipResetDeaths.AddCommand("rd", "ResetDeaths", OnResetDeathsCommand);
@@ -58,16 +74,18 @@ public class ResetDeaths : VipFeatureBase
 
         if (GetPlayerFeatureState(player) is FeatureState.NoAccess) return;
 
-        if (player.ActionTrackingServices == null) return;
-        
-        var scoreDeaths = player.ActionTrackingServices!.MatchStats;
-        var playerPawnValue = player.PlayerPawn.Value;
-        var scoreValue = GetFeatureValue<bool>(player);
+        var tracking = player.ActionTrackingServices;
+        if (tracking == null) return;
 
-        if (!scoreValue) return;
-        if (playerPawnValue == null) return;
+        if (!GetFeatureValue<bool>(player)) return;
+        if (player.PlayerPawn.Value == null) return;
         
-        scoreDeaths.Deaths = 0;
+        ref var deaths = ref tracking.MatchStats.Deaths;
+        if (deaths != 0)
+        {
+            deaths = 0;
+            Utilities.SetStateChanged(player, "CCSPlayerController", "m_pActionTrackingServices");
+        }
         PrintToChat(player, GetTranslatedText("vip.ResetDeaths"));
     }
 }
