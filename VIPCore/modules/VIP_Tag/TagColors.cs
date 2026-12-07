@@ -34,12 +34,22 @@ public static class TagColors
 
     private static char? NameToChar(string? name, CsTeam team)
     {
-        var n = (name ?? string.Empty).Trim().ToLowerInvariant()
-            .Replace("_", string.Empty).Replace(" ", string.Empty).Replace("-", string.Empty);
-        if (n.Length == 0) return null;
+        var normalized = Normalize(name);
+        return normalized is "teamcolor" or "team" ? ChatColors.ForTeam(team) : FixedColor(normalized);
+    }
 
-        if (n is "teamcolor" or "team") return ChatColors.ForTeam(team);
+    internal static TagConfiguration.ChatColor Parse(string? name)
+    {
+        var normalized = Normalize(name);
+        return new TagConfiguration.ChatColor(FixedColor(normalized) ?? ChatColors.Default,
+            normalized is "teamcolor" or "team");
+    }
 
+    private static string Normalize(string? name) => (name ?? string.Empty).Trim().ToLowerInvariant()
+        .Replace("_", string.Empty).Replace(" ", string.Empty).Replace("-", string.Empty);
+
+    private static char? FixedColor(string n)
+    {
         return n switch
         {
             "default" => ChatColors.Default,

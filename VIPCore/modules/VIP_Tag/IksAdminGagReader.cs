@@ -1,81 +1,83 @@
 using System.Collections;
-using System.Reflection;
+using System.Linq.Expressions;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
 
 namespace VIP_Tag;
 
-/// <summary>
-/// Reads Iks_Admin's gag/silence state through its capability ("iksadmin:core" -> IIksAdminApi) using
-/// reflection, so this module has NO compile-time dependency on IksAdminApi.dll. Iks_Admin keeps the
-/// active chat punishments in memory as a List&lt;PlayerComm&gt; on the api's "Comms" property; each
-/// PlayerComm has SteamId, MuteType (0=Mute, 1=Gag, 2=Silence), and IsExpired / IsUnbanned flags.
-///
-/// A player is blocked when they have an active (not expired, not unbanned) Gag or Silence.
-/// </summary>
+/// <summary>Reads optional Iks_Admin chat penalties without referencing IksAdminApi.dll.</summary>
 public sealed class IksAdminGagReader
 {
     private readonly object _api;
-    private readonly PropertyInfo? _commsProp;
+    private readonly Func<object, IList> _comms;
+    private readonly Func<object, string?> _steamId;
+    private readonly Func<object, int> _muteType;
+    private readonly Func<object, bool> _isExpired;
+    private readonly Func<object, bool> _isUnbanned;
 
-    private IksAdminGagReader(object api, PropertyInfo commsProp)
+    private IksAdminGagReader(object api, Type apiType)
     {
         _api = api;
-        _commsProp = commsProp;
+        var commsType = apiType.GetProperty("Comms")!.PropertyType;
+        var recordType = commsType.GetGenericArguments()[0];
+        _comms = CompileGetter<IList>(apiType, "Comms");
+        _steamId = CompileGetter<string?>(recordType, "SteamId");
+        _muteType = CompileGetter<int>(recordType, "MuteType");
+        _isExpired = CompileGetter<bool>(recordType, "IsExpired");
+        _isUnbanned = CompileGetter<bool>(recordType, "IsUnbanned");
     }
 
-    /// <summary>Resolves Iks_Admin if present. Returns null when the plugin/capability is absent.</summary>
     public static IksAdminGagReader? TryCreate()
     {
-        try
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
-            var cap = new PluginCapability<object>("iksadmin:core");
-            var api = cap.Get();
-            if (api == null) return null;
+            if (assembly.GetName().Name != "IksAdminApi") continue;
 
-            var commsProp = api.GetType().GetProperty("Comms", BindingFlags.Public | BindingFlags.Instance);
-            if (commsProp == null) return null;
+            try
+            {
+                var apiType = assembly.GetType("IksAdminApi.IIksAdminApi");
+                if (apiType == null) continue;
+                var capabilityType = typeof(PluginCapability<>).MakeGenericType(apiType);
+                var capability = Activator.CreateInstance(capabilityType, "iksadmin:core");
+                var api = capabilityType.GetMethod("Get")!.Invoke(capability, null);
+                if (api != null) return new IksAdminGagReader(api, apiType);
+            }
+            catch (Exception)
+            {
+                // Optional provider. Another load context may contain the registered API.
+            }
+        }
 
-            return new IksAdminGagReader(api, commsProp);
-        }
-        catch
-        {
-            return null;
-        }
+        return null;
     }
 
-    /// <summary>True if the player has an active Gag or Silence in Iks_Admin.</summary>
-    public bool IsGaggedOrSilenced(CCSPlayerController player)
+    public bool IsGaggedOrSilenced(CCSPlayerController player) => GetGagStatus(player) == true;
+
+    internal bool? GetGagStatus(CCSPlayerController player)
     {
         try
         {
-            var steamId = player.AuthorizedSteamID?.SteamId64.ToString() ?? player.SteamID.ToString();
-
-            if (_commsProp!.GetValue(_api) is not IEnumerable comms)
-                return false;
-
-            foreach (var comm in comms)
+            var steamId = (player.AuthorizedSteamID?.SteamId64 ?? player.SteamID).ToString();
+            var comms = _comms(_api);
+            for (var index = 0; index < comms.Count; index++)
             {
-                if (comm == null) continue;
-                var t = comm.GetType();
-
-                var commSteam = t.GetProperty("SteamId")?.GetValue(comm) as string;
-                if (commSteam != steamId) continue;
-
-                var muteType = t.GetProperty("MuteType")?.GetValue(comm) as int? ?? -1;
-                if (muteType is not (1 or 2)) continue; // 1 = Gag, 2 = Silence
-
-                var isExpired = t.GetProperty("IsExpired")?.GetValue(comm) as bool? ?? false;
-                var isUnbanned = t.GetProperty("IsUnbanned")?.GetValue(comm) as bool? ?? false;
-                if (!isExpired && !isUnbanned)
+                if (comms[index] is { } comm && _steamId(comm) == steamId &&
+                    _muteType(comm) is 1 or 2 && !_isExpired(comm) && !_isUnbanned(comm))
                     return true;
             }
         }
-        catch
+        catch (Exception)
         {
-            // On any reflection mismatch, fail open (don't block) rather than break chat.
+            return null;
         }
 
         return false;
+    }
+
+    private static Func<object, T> CompileGetter<T>(Type owner, string property)
+    {
+        var instance = Expression.Parameter(typeof(object));
+        var member = Expression.Property(Expression.Convert(instance, owner), property);
+        return Expression.Lambda<Func<object, T>>(Expression.Convert(member, typeof(T)), instance).Compile();
     }
 }

@@ -2,14 +2,14 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <!-- Release identity lets live servers load the update when their loader retains the old assembly. -->
-    <AssemblyName>VIP_Tag_4ill_1_3</AssemblyName>
+    <AssemblyName>VIP_Tag_4ill_1_3_2</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CounterStrikeSharp.API" Version="1.0.376" />
     <!-- Some SimpleAdmin API types reference MySqlConnector during plugin type discovery. -->
-    <PackageReference Include="MySqlConnector" Version="2.3.7" GeneratePathProperty="true" />
+    <PackageReference Include="MySqlConnector" Version="2.6.1" GeneratePathProperty="true" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="VipCoreApi">
@@ -24,10 +24,15 @@
     </Reference>
   </ItemGroup>
   <Target Name="CopyMySqlConnector" AfterTargets="Build">
-    <Copy SourceFiles="$(PkgMySqlConnector)/lib/net8.0/MySqlConnector.dll" DestinationFolder="$(OutDir)" />
+    <Copy SourceFiles="$(PkgMySqlConnector)/lib/$(TargetFramework)/MySqlConnector.dll" DestinationFolder="$(OutDir)" />
     <!-- Keep the conventional auto-load entry point as well as the release-specific live-load path. -->
     <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(TargetDir)VIP_Tag.dll" />
     <Copy SourceFiles="$(TargetDir)$(AssemblyName).deps.json" DestinationFiles="$(TargetDir)VIP_Tag.deps.json" />
     <Copy SourceFiles="$(TargetDir)$(AssemblyName).pdb" DestinationFiles="$(TargetDir)VIP_Tag.pdb" Condition="Exists('$(TargetDir)$(AssemblyName).pdb')" />
+  </Target>
+  <Target Name="CopyStartupEntryPointToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).dll" DestinationFiles="$(PublishDir)VIP_Tag.dll" />
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).deps.json" DestinationFiles="$(PublishDir)VIP_Tag.deps.json" />
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).pdb" DestinationFiles="$(PublishDir)VIP_Tag.pdb" Condition="Exists('$(PublishDir)$(AssemblyName).pdb')" />
   </Target>
 </Project>

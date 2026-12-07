@@ -3,69 +3,78 @@ using System.Text.Json.Serialization;
 
 namespace VIP_Tag;
 
-/// <summary>
-/// Reads CS2-AdminPlus's communication_data.json to tell whether a player is currently gagged.
-/// AdminPlus exposes no public API, so this file is the only integration point. The file is a JSON
-/// array of punishment records; a "GAG" (AdminPlus stores a silence as GAG + MUTE) blocks chat.
-/// The data is cached and reloaded only when the file's last-write time changes.
-///
-/// AdminPlus writes EndTime using the server's LOCAL time (DateTime.Now), with permanent
-/// punishments as Duration 0, so active checks compare against DateTime.Now.
-/// </summary>
+/// <summary>Reads AdminPlus gag records, including the GAG component of a silence.</summary>
 public sealed class AdminPlusGagReader(string filePath)
 {
-    private readonly string _filePath = filePath;
-    private DateTime _lastWriteUtc = DateTime.MinValue;
-    private readonly HashSet<ulong> _gaggedSteamIds = [];
+    private DateTime? _lastWriteUtc;
+    private Dictionary<ulong, DateTime> _gags = new();
     private readonly object _lock = new();
 
-    /// <summary>Does the AdminPlus data file exist (i.e. is AdminPlus installed)?</summary>
-    public bool FileExists => File.Exists(_filePath);
+    public bool FileExists => File.Exists(filePath);
 
-    /// <summary>True if the given SteamID64 currently has an active GAG in AdminPlus.</summary>
-    public bool IsGagged(ulong steamId64)
+    public bool IsGagged(ulong steamId64) => GetGagStatus(steamId64) == true;
+
+    internal bool? GetGagStatus(ulong steamId64)
     {
-        RefreshIfChanged();
         lock (_lock)
-            return _gaggedSteamIds.Contains(steamId64);
+        {
+            var current = RefreshIfChanged();
+            if (_gags.TryGetValue(steamId64, out var end) &&
+                (end == DateTime.MaxValue || end > DateTime.Now)) return true;
+            return current ? false : null;
+        }
     }
 
-    private void RefreshIfChanged()
+    private bool RefreshIfChanged()
     {
         try
         {
-            if (!File.Exists(_filePath))
+            // A missing file has the Windows epoch as its last-write timestamp.
+            var writeUtc = File.GetLastWriteTimeUtc(filePath);
+            if (writeUtc == _lastWriteUtc) return true;
+            if (writeUtc == DateTime.FromFileTimeUtc(0))
             {
-                lock (_lock) _gaggedSteamIds.Clear();
-                return;
+                Clear();
+                return false;
             }
 
-            var writeUtc = File.GetLastWriteTimeUtc(_filePath);
-            if (writeUtc == _lastWriteUtc)
-                return;
+            using var stream = File.OpenRead(filePath);
+            var records = JsonSerializer.Deserialize<List<CommunicationPunishment>>(stream);
+            if (records == null) return false;
 
+            var gags = new Dictionary<ulong, DateTime>();
+            foreach (var record in records)
+            {
+                if (record == null) return false;
+                if (!string.Equals(record.Type, "GAG", StringComparison.OrdinalIgnoreCase)) continue;
+                var end = record.Duration == 0 ? DateTime.MaxValue : record.EndTime;
+                if (!gags.TryGetValue(record.SteamID, out var previous) || end > previous)
+                    gags[record.SteamID] = end;
+            }
+
+            _gags = gags;
             _lastWriteUtc = writeUtc;
-
-            var json = File.ReadAllText(_filePath);
-            var records = JsonSerializer.Deserialize<List<CommunicationPunishment>>(json) ?? [];
-
-            var now = DateTime.Now;
-            var active = records
-                .Where(r => string.Equals(r.Type, "GAG", StringComparison.OrdinalIgnoreCase))
-                .Where(r => r.Duration == 0 || r.EndTime > now)
-                .Select(r => r.SteamID);
-
-            lock (_lock)
-            {
-                _gaggedSteamIds.Clear();
-                foreach (var id in active)
-                    _gaggedSteamIds.Add(id);
-            }
+            return true;
         }
-        catch
+        catch (FileNotFoundException)
         {
-            // Malformed/locked file: keep the previous snapshot rather than blocking chat.
+            Clear();
         }
+        catch (DirectoryNotFoundException)
+        {
+            Clear();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Keep the last complete snapshot and retry on the next message.
+        }
+        return false;
+    }
+
+    private void Clear()
+    {
+        _gags.Clear();
+        _lastWriteUtc = null;
     }
 
     private sealed class CommunicationPunishment
