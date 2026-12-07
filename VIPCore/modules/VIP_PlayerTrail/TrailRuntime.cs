@@ -186,3 +186,54 @@ internal sealed class TrailEntities
     private bool IsCurrent(Expiration expiration) =>
         _byIndex.TryGetValue(expiration.Index, out var entry) && entry.Handle == expiration.Handle;
 }
+
+[Flags]
+internal enum TrailListener { None = 0, Tick = 1, Transmit = 2, Deletion = 4 }
+
+internal sealed class TrailListeners(Action<Action> defer, Action<TrailListener, bool> change)
+{
+    private TrailListener _wanted;
+    private TrailListener _registered;
+    private uint _generation;
+    private bool _pending;
+    private bool _stopped;
+
+    internal void Update(TrailListener wanted)
+    {
+        if (_stopped) return;
+        _wanted = wanted;
+        Change(wanted & ~_registered, add: true);
+
+        if (_pending || (_registered & ~wanted) == 0) return;
+        _pending = true;
+        var generation = _generation;
+        // CSS iterates its live listener array. Remove callbacks after the current dispatch.
+        defer(() =>
+        {
+            if (generation != _generation) return;
+            _pending = false;
+            Change(_registered & ~_wanted, add: false);
+        });
+    }
+
+    internal void Reset()
+    {
+        _generation++;
+        _pending = false;
+    }
+
+    internal void Stop()
+    {
+        _stopped = true;
+        Reset();
+        Change(_registered, add: false);
+    }
+
+    private void Change(TrailListener listeners, bool add)
+    {
+        if ((listeners & TrailListener.Tick) != 0) change(TrailListener.Tick, add);
+        if ((listeners & TrailListener.Transmit) != 0) change(TrailListener.Transmit, add);
+        if ((listeners & TrailListener.Deletion) != 0) change(TrailListener.Deletion, add);
+        _registered = add ? _registered | listeners : _registered & ~listeners;
+    }
+}
