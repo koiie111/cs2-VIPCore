@@ -1,0 +1,22 @@
+{
+  "smoke.menu": "Smoke color · {0}",
+  "smoke.group": "VIP group color",
+  "smoke.off": "Disable coloring",
+  "smoke.red": "Red",
+  "smoke.orange": "Orange",
+  "smoke.yellow": "Yellow",
+  "smoke.green": "Green",
+  "smoke.cyan": "Cyan",
+  "smoke.blue": "Blue",
+  "smoke.purple": "Purple",
+  "smoke.white": "White",
+  "smoke.custom": "Custom color",
+  "smoke.loading": "Loading…",
+  "smoke.wait": "Your smoke color is being loaded or saved. Try again in a moment.",
+  "smoke.prompt": "Enter {0}smokecolor #FF5014 in chat within 30 seconds.",
+  "smoke.no_silent_prefix": "Custom colors require a silent chat prefix on this server.",
+  "smoke.open_custom": "Select Custom color in the VIP menu first.",
+  "smoke.invalid": "Enter a six-digit HEX color, for example #FF5014.",
+  "smoke.saved": "Smoke color saved: {0}.",
+  "smoke.failed": "Could not save your smoke color. Try again."
+}
