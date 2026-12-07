@@ -17,6 +17,8 @@ namespace VIPCore;
 
 public class VipCore : BasePlugin
 {
+    private const int ClientSlotCount = 70;
+
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] Core";
     public override string ModuleVersion => $"v{typeof(VipCore).Assembly.GetName().Version!.ToString(3)}";
@@ -27,7 +29,8 @@ public class VipCore : BasePlugin
 
     public Database Database = null!;
 
-    public readonly bool[] IsClientVip = new bool[70];
+    public readonly bool[] IsClientVip = new bool[ClientSlotCount];
+    private readonly uint[] _clientSessionGenerations = new uint[ClientSlotCount];
 
     public readonly ConcurrentDictionary<ulong, User> Users = new();
     public readonly ConcurrentDictionary<string, Feature> Features = new();
@@ -79,6 +82,12 @@ public class VipCore : BasePlugin
 
     private void RegisterEventHandlers()
     {
+        RegisterListener<Listeners.OnClientDisconnect>(slot =>
+        {
+            if ((uint)slot < ClientSlotCount)
+                _clientSessionGenerations[slot]++;
+        });
+
         RegisterListener<Listeners.OnClientAuthorized>((slot, id) =>
         {
             var player = Utilities.GetPlayerFromSlot(slot);
@@ -130,12 +139,16 @@ public class VipCore : BasePlugin
         if (player is null || !player.IsValid || player.Handle == IntPtr.Zero || player.UserId == null)
             return HookResult.Continue;
 
-        if (player.IsBot || !IsClientVip[player.Slot])
+        var slot = player.Slot;
+        if (player.IsBot || !IsClientVip[slot])
             return HookResult.Continue;
 
+        // CS2 can reuse the same controller handle when a client reconnects to its slot.
+        var sessionGeneration = _clientSessionGenerations[slot];
         AddTimer(Config.Delay, () =>
         {
-            if (!player.IsValid || player.Connected != PlayerConnectedState.Connected) return;
+            if (sessionGeneration != _clientSessionGenerations[slot] ||
+                !player.IsValid || player.Connected != PlayerConnectedState.Connected) return;
 
             try
             {
