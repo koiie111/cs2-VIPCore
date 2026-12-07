@@ -1,7 +1,10 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Entities;
+using CounterStrikeSharp.API.Modules.Memory;
 using CounterStrikeSharp.API.Modules.Timers;
+using CounterStrikeSharp.API.Modules.Utils;
 using Timer = CounterStrikeSharp.API.Modules.Timers.Timer;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
@@ -12,7 +15,7 @@ public class VipEndurance : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] Endurance";
-    public override string ModuleVersion => "v1.0.3";
+    public override string ModuleVersion => "v1.0.4";
 
     private readonly PluginCapability<IVipCoreApi> _capability = new("vipcore:core");
     private IVipCoreApi? _api;
@@ -116,13 +119,19 @@ public class Endurance : VipFeatureBase
     {
         foreach (var player in _selectedPlayers.Values)
         {
-            if (player is not { IsValid: true, Connected: PlayerConnectedState.Connected, PawnIsAlive: true })
+            var controller = player.Handle;
+            if (controller == 0 ||
+                Schema.GetRef<PlayerConnectedState>(controller, "CBasePlayerController", "m_iConnected") != PlayerConnectedState.Connected ||
+                !Schema.GetRef<bool>(controller, "CCSPlayerController", "m_bPawnIsAlive"))
                 continue;
 
-            if (player.PlayerPawn.Value is not { IsValid: true } pawn)
+            // Resolve the current pawn by its full handle, including serial, without creating an entity wrapper.
+            var pawnHandle = Schema.GetDeclaredClass<CHandle<CCSPlayerPawn>>(controller, "CCSPlayerController", "m_hPlayerPawn");
+            var pawn = EntitySystem.GetEntityByHandle(pawnHandle).GetValueOrDefault();
+            if (pawn == 0)
                 continue;
 
-            ref var modifier = ref pawn.VelocityModifier;
+            ref var modifier = ref Schema.GetRef<float>(pawn, "CCSPlayerPawn", "m_flVelocityModifier");
             if (modifier < 1.0f && IsClientVip(player) && PlayerHasFeature(player))
                 modifier = 1.0f;
         }
