@@ -9,7 +9,7 @@ namespace VIP_FastPlant;
 public class VipFastPlant : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
-    public override string ModuleName => "[VIP] Fast Defuse";
+    public override string ModuleName => "[VIP] Fast Plant";
     public override string ModuleVersion => "v1.0.0";
 
     private IVipCoreApi? _api;
@@ -38,15 +38,21 @@ public class FastPlant : VipFeatureBase
 
     public FastPlant(BasePlugin basePlugin, IVipCoreApi api) : base(api)
     {
+        // FastPlant only needs the bomb event. The base class subscribes to VIP lifecycle events.
+        api.OnPlayerSpawn -= OnPlayerSpawn;
+        api.PlayerLoaded -= OnPlayerLoaded;
+        api.PlayerRemoved -= OnPlayerRemoved;
+
         basePlugin.RegisterEventHandler<EventBombBeginplant>((@event, info) =>
         {
             var player = @event.Userid;
             if (player == null || !player.IsValid) return HookResult.Continue;
+            if (!IsClientVip(player)) return HookResult.Continue;
 
             var playerPawn = player.PlayerPawn.Value;
             if (playerPawn == null) return HookResult.Continue;
 
-            if (!IsClientVip(player) || !PlayerHasFeature(player) ||
+            if (!PlayerHasFeature(player) ||
                 GetPlayerFeatureState(player) is not FeatureState.Enabled ||
                 !player.PawnIsAlive) return HookResult.Continue;
 
