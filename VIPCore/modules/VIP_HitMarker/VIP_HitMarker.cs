@@ -829,6 +829,9 @@ public class HitMarker : VipFeatureBase
         for (var i = 0; i < count; i++)
         {
             var (info, viewer) = infoList[i];
+            // In CSS 1.0.376/381 CFixedBitVecBase wraps one native pointer. Remove does not
+            // check it for null. Only broadcast/replay rows may supply the second vector.
+            var hasForcedMask = System.Runtime.CompilerServices.Unsafe.BitCast<CFixedBitVecBase, nint>(info.TransmitAlways) != 0;
             var slot = viewer is { IsValid: true } ? viewer.Slot : -1;
             var bit = ValidSlot(slot) ? Bit(slot) : 0;
             uint? target = (spectators & bit) != 0 ? ObservedPawn(viewer!) : null;
@@ -838,10 +841,16 @@ public class HitMarker : VipFeatureBase
                 var marker = _snapshot[j];
                 var allowed = (marker.Viewers & bit) != 0 &&
                     (slot == marker.Slot ? owner == marker.Owner : target == marker.Pawn);
-                if (!allowed) info.TransmitEntities.Remove((int)marker.Index);
+                if (allowed) continue;
+                info.TransmitEntities.Remove((int)marker.Index);
+                if (hasForcedMask) info.TransmitAlways.Remove((int)marker.Index);
             }
             foreach (var particle in _retiring)
-                info.TransmitEntities.Remove((int)particle.Index);
+            {
+                var index = (int)particle.Index;
+                info.TransmitEntities.Remove(index);
+                if (hasForcedMask) info.TransmitAlways.Remove(index);
+            }
         }
     }
 

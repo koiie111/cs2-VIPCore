@@ -1,0 +1,23 @@
+name: HitMarker checks
+
+on:
+  pull_request:
+    paths:
+      - 'VIPCore/modules/VIP_HitMarker/**'
+      - 'VIPCore/tests/VIP_HitMarker.RuntimeTests/**'
+      - 'VIPCore/VipCoreApi.dll'
+      - '.github/workflows/hit-marker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet publish VIPCore/modules/VIP_HitMarker -c Release
+      - run: dotnet run --project VIPCore/tests/VIP_HitMarker.RuntimeTests -c Release

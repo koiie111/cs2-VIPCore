@@ -222,10 +222,16 @@ namespace CounterStrikeSharp.API.Core
         }
     }
 
+    // Like the CSS 1.0.376 ABI this optional bit vector is one pointer, zero for ordinary clients.
+    public readonly struct CFixedBitVecBase(nint storage)
+    {
+        public void Remove(int index) => ((HashSet<int>)System.Runtime.InteropServices.GCHandle.FromIntPtr(storage).Target!).Remove(index);
+    }
+
     public sealed class CCheckTransmitInfo
     {
         public HashSet<int> TransmitEntities { get; } = new();
-        public HashSet<int> TransmitAlways { get; } = new();
+        public CFixedBitVecBase TransmitAlways;
     }
 
     public sealed class CCheckTransmitInfoList(params (CCheckTransmitInfo info, CCSPlayerController? player)[] entries)

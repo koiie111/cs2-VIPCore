@@ -16,6 +16,7 @@ internal static partial class Program
         NewActivationCancelsPendingDetach,
         MapEndClearsAndOldDetachCannotWin,
         RetiringParticlesAreDeniedUntilGone,
+        BroadcastMasksDenyActiveAndRetiringMarkers,
         OwnerAndObserverIdentityCannotBeInherited,
         PawnAndParticleSerialReuse,
         HighSlotsAndUnsupportedRecipients,
@@ -225,6 +226,30 @@ internal static partial class Program
         AssertSettledIdle(f);
         Equal(1, retiring.Calls.Count(call => call == "Remove"));
         Equal(1, replacement.Calls.Count(call => call == "Remove"));
+    }
+
+    private static void BroadcastMasksDenyActiveAndRetiringMarkers()
+    {
+        var f = new Fixture();
+        Utilities.DeferRemove = true;
+        f.Hit();
+        var retiring = (int)f.Last.Index;
+        f.Hit();
+        var active = (int)f.Last.Index;
+        var forced = new HashSet<int> { active, retiring, UnrelatedIndex };
+        var storage = System.Runtime.InteropServices.GCHandle.Alloc(forced);
+        try
+        {
+            var broadcast = new CCheckTransmitInfo { TransmitAlways = new((nint)storage) };
+            broadcast.TransmitEntities.UnionWith(forced);
+            // No controller on the broadcast row; the second row has no forced mask or PVS bit.
+            var ordinary = new CCheckTransmitInfo();
+            f.Plugin.Invoke<Listeners.CheckTransmit>(cb => cb(new((broadcast, null), (ordinary, f.Shooter))));
+            Check(forced.SetEquals(new[] { UnrelatedIndex }), "HLTV/Replay forced bits must not bypass denial");
+            Check(broadcast.TransmitEntities.SetEquals(forced), "Filter both broadcast masks");
+            Equal(0, ordinary.TransmitEntities.Count, "Never force delivery to the shooter outside PVS");
+        }
+        finally { storage.Free(); }
     }
 
     private static void OwnerAndObserverIdentityCannotBeInherited()
