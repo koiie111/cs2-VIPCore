@@ -1,8 +1,10 @@
-# BuyTeamWeapon 1.0.5
+# BuyTeamWeapon 1.0.7
 
 Enable the module for a VIP group with `"BuyTeamWeapon": true` in `vip.json`. Eligible players on either team can buy all 18 team-exclusive firearms in a buy zone at standard CS2 prices while the server's buy window is open. For example, `!mp9` costs $1250, and `!m4a1` buys an M4A1-S for $2900.
 
 At round start, the chat lists the opposing team's commands. Keep the module's bundled `lang` directory alongside its DLL. CounterStrikeSharp loads those files using the server locale.
+
+With the default public chat trigger, both `bind ] "say !ak47"` and `bind ] "css_ak47"` buy an AK-47 for $2700. If the player cannot afford the weapon, they receive a private chat message and keep their balance.
 
 Purchases wait for VIPCore's spawn bonuses, including VIP_Money. The plugin deducts and replicates the price after the game hands out the weapon.
 
