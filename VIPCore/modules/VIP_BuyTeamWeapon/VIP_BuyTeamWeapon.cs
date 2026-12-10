@@ -1,6 +1,7 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
+using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Utils;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
@@ -11,7 +12,7 @@ public class VipBuyTeamWeapon : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] BuyTeamWeapon";
-    public override string ModuleVersion => "1.0.6";
+    public override string ModuleVersion => "1.0.7";
 
     private BuyTeamWeapon? _buyTeamWeapon;
     private IVipCoreApi? _api;
@@ -71,6 +72,7 @@ public class BuyTeamWeapon : VipFeatureBase
 
     private readonly BasePlugin _plugin;
     private readonly Dictionary<int, IntPtr> _readyPawns = new();
+    private readonly Dictionary<int, (string Message, Weapon Weapon)> _pendingChatBinds = new();
     private CCSGameRulesProxy? _gameRulesProxy;
     private bool _stopped;
 
@@ -81,6 +83,7 @@ public class BuyTeamWeapon : VipFeatureBase
         Api.PlayerLoaded -= OnPlayerLoaded;
         Api.PlayerRemoved -= OnPlayerRemoved;
         _readyPawns.Clear();
+        _pendingChatBinds.Clear();
         _gameRulesProxy = null;
     }
 
@@ -103,17 +106,87 @@ public class BuyTeamWeapon : VipFeatureBase
             if (ev.Userid is { } player) _readyPawns.Remove(player.Slot);
             return HookResult.Continue;
         }, HookMode.Pre);
-        basePlugin.RegisterListener<Listeners.OnClientDisconnectPost>(slot => _readyPawns.Remove(slot));
+        basePlugin.RegisterListener<Listeners.OnClientDisconnectPost>(slot =>
+        {
+            _readyPawns.Remove(slot);
+            _pendingChatBinds.Remove(slot);
+        });
         basePlugin.AddCommand("css_buyteamweapon_status", "Purchase diagnostics", (player, info) =>
         {
             if (player != null) return;
             info.ReplyToCommand($"BuyTeamWeapon {basePlugin.ModuleVersion} spawn_gate=on account_sync=on ready={_readyPawns.Count}");
         });
         basePlugin.RegisterEventHandler<EventRoundStart>(EventRoundStart);
-        basePlugin.RegisterListener<Listeners.OnMapStart>(_ => _gameRulesProxy = null);
+        basePlugin.RegisterListener<Listeners.OnMapStart>(_ =>
+        {
+            _gameRulesProxy = null;
+            _pendingChatBinds.Clear();
+        });
+        basePlugin.AddCommandListener("say", RememberChatBind, HookMode.Pre);
+        basePlugin.RegisterListener<Listeners.OnPlayerChat>(OnPlayerChat);
+        basePlugin.AddCommandListener("say", ClearChatBind, HookMode.Post);
 
         foreach (var weapon in Weapons)
-            basePlugin.AddCommand($"css_{weapon.Command}", $"Buy {weapon.Command}", (player, _) => BuyWeapon(player, weapon));
+        {
+            basePlugin.AddCommand($"css_{weapon.Command}", $"Buy {weapon.Command}", (player, info) =>
+            {
+                if (player is not null && info.CallingContext == CommandCallingContext.Chat &&
+                    _pendingChatBinds.TryGetValue(player.Slot, out var pending) && pending.Weapon == weapon)
+                    _pendingChatBinds.Remove(player.Slot);
+
+                BuyWeapon(player, weapon);
+            });
+        }
+    }
+
+    private HookResult RememberChatBind(CCSPlayerController? player, CommandInfo info)
+    {
+        if (_stopped || player is not { IsValid: true, IsBot: false, IsHLTV: false })
+            return HookResult.Continue;
+
+        _pendingChatBinds.Remove(player.Slot);
+        if (info.ArgCount != 2)
+            return HookResult.Continue;
+
+        // A bind produces unquoted say arguments. CounterStrikeSharp already dispatches quoted chat.
+        var message = info.GetArg(1);
+        if (info.ArgString != message ||
+            CoreConfig.SilentChatTrigger.Any(trigger => MatchesTrigger(message, trigger)))
+            return HookResult.Continue;
+
+        var prefix = CoreConfig.PublicChatTrigger.FirstOrDefault(trigger => MatchesTrigger(message, trigger));
+        if (prefix is null)
+            return HookResult.Continue;
+
+        var name = message.AsSpan(prefix.Length);
+        foreach (var weapon in Weapons)
+        {
+            if (!name.Equals(weapon.Command, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            _pendingChatBinds[player.Slot] = (message, weapon);
+            break;
+        }
+
+        return HookResult.Continue;
+    }
+
+    private static bool MatchesTrigger(string message, string trigger) =>
+        !string.IsNullOrEmpty(trigger) && message.StartsWith(trigger, StringComparison.Ordinal);
+
+    private void OnPlayerChat(CCSPlayerController player, string message, bool teamChat)
+    {
+        // This fires after normal chat dispatch and only for messages that reached the chat handler.
+        if (!teamChat && _pendingChatBinds.Remove(player.Slot, out var pending) && pending.Message == message)
+            BuyWeapon(player, pending.Weapon);
+    }
+
+    private HookResult ClearChatBind(CCSPlayerController? player, CommandInfo info)
+    {
+        if (player is { IsValid: true })
+            _pendingChatBinds.Remove(player.Slot);
+
+        return HookResult.Continue;
     }
 
     public override void OnPlayerSpawn(CCSPlayerController player)
