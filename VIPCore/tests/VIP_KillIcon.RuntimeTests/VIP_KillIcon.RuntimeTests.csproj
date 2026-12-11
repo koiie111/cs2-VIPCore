@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <KillIconSource Condition="'$(KillIconSource)' == ''">../../modules/VIP_KillIcon/VIP_KillIcon.cs</KillIconSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(KillIconSource)" Link="VIP_KillIcon.cs" />
+    <Compile Include="../../VipCoreApi/IVipCoreApi.cs;../../VipCoreApi/IVipFeature.cs;../../VipCoreApi/IVipConfigReloadApi.cs" />
+  </ItemGroup>
+</Project>
