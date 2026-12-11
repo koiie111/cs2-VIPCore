@@ -10,7 +10,7 @@
   <ItemGroup>
     <PackageReference Include="CounterStrikeSharp.API" Version="1.0.376" />
     <PackageReference Include="Dapper" Version="2.1.35" />
-    <PackageReference Include="MySqlConnector" Version="2.3.7" />
+    <PackageReference Include="MySqlConnector" Version="2.6.1" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="VipCoreApi">
@@ -19,4 +19,14 @@
     </Reference>
   </ItemGroup>
 
+  <!-- CSS discovers plugins by directory name. Keep the versioned assembly identity internally. -->
+  <Target Name="PublishPluginEntryPoint" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)">
+        <RelativePath Condition="'%(RelativePath)' == '$(AssemblyName).dll'">VIP_Test.dll</RelativePath>
+        <RelativePath Condition="'%(RelativePath)' == '$(AssemblyName).pdb'">VIP_Test.pdb</RelativePath>
+        <RelativePath Condition="'%(RelativePath)' == '$(AssemblyName).deps.json'">VIP_Test.deps.json</RelativePath>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
 </Project>

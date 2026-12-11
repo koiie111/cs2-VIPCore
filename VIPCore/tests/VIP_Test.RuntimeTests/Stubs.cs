@@ -55,6 +55,7 @@ namespace CounterStrikeSharp.API.Core
     public static class Listeners
     {
         public delegate void OnClientDisconnect(int slot);
+        public delegate void OnClientAuthorized(int slot, SteamID steam);
         public delegate void OnMapStart(string map);
         public delegate void OnMapEnd();
     }

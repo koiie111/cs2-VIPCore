@@ -26,27 +26,29 @@ reserving a trial. Do not delete redemption/session rows when expiring VIP privi
 
 `css_viptest` and automatic grants use the same permanent check. `AutoGrantOnJoin`
 waits five seconds after a full connection to allow VIP Core to load existing
-privileges. Missing `AutoGrantOnJoin` retains manual-only behavior for old configs.
+privileges. If authorization is still pending at the last deadline, the Steam
+authorization callback schedules a single follow-up check. Missing
+`AutoGrantOnJoin` retains manual-only behavior for old configs.
 Legacy `VipTestCooldown` and `VipTestCount` fields are ignored; there is no reset
 interval or configurable repeat count. VIP duration remains independent of the
 permanent redemption marker.
 
 Enable `RetryOnDatabaseFailure` when replacing the 2.0.2 installation on
 server 33. Automatic checks retry after 15 game seconds while the player
-is connected on the same map. Manual failures show the existing temporary
+is connected on the same map. Spawns do not shorten this delay.
+Manual failures show the existing temporary
 unavailability message. With the default `false`, a storage failure has no
 scheduled retry. A later spawn or command can still retry.
 Existing 2.0.2 session rows keep their original group and expiry.
 
-Build with `dotnet build VIPCore/modules/VIP_Test/VIP_Test.csproj -c Release`.
-The assembly identity is `VIP_Test_Lifetime_2_2_0` to avoid collisions with the
-previous deployed assembly during live replacement. The checked-in distribution
-keeps the standard `plugins/VIP_Test/VIP_Test.dll` filename (and corresponding
-`.deps.json`/`.pdb` names) for normal CounterStrikeSharp discovery. When packaging
-a new build, copy the three `VIP_Test_Lifetime_2_2_0.*` files to those standard names.
-Use the packaged 2.2.0 files for deployment. The tracked binaries in `build/`
-are the previous release. Keep Dapper and MySqlConnector alongside the module
-and use the server's shared VipCoreApi.
+Publish with `dotnet publish VIPCore/modules/VIP_Test/VIP_Test.csproj -c Release -o out/VIP_Test`.
+The internal assembly identity stays `VIP_Test_Lifetime_2_2_0` for live replacement.
+Publish emits the standard filenames for CounterStrikeSharp discovery. Deploy
+only `VIP_Test.dll`, `VIP_Test.deps.json`, `VIP_Test.pdb`, `Dapper.dll` and
+`MySqlConnector.dll` from that output under `addons/counterstrikesharp/plugins/VIP_Test/`.
+Use the server's shared VipCoreApi. The tracked binaries in `build/` are 2.1.0.
+Back up the plugin directory and config together. Restore both on rollback
+and preserve all redemption and session rows.
 
 The managed runtime harness exercises game callbacks with simulated timers,
 players and storage. Pass `-- --benchmark` for repeated-spawn measurements.

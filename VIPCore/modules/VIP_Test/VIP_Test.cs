@@ -43,6 +43,8 @@ public class VipTest : BasePlugin
         public readonly int UserId = userId;
         public ulong? SteamId;
         public bool Checked;
+        public bool WaitingForAuthorization;
+        public bool RetryScheduled;
         public Timer? Timer;
         public double TimerDue;
         public double DeferredDue;
@@ -87,6 +89,13 @@ public class VipTest : BasePlugin
         RegisterListener<Listeners.OnMapStart>(_ => ClearSessions());
         if (!_config.AutoGrantOnJoin) return;
 
+        RegisterListener<Listeners.OnClientAuthorized>((slot, _) =>
+        {
+            if ((uint)slot >= _sessions.Length ||
+                _sessions[slot] is not { WaitingForAuthorization: true } session) return;
+            session.WaitingForAuthorization = false;
+            if (session.Timer is null) ScheduleAt(session, Server.TickedTime + JoinDelay);
+        });
         RegisterEventHandler<EventPlayerConnectFull>((ev, _) => { Schedule(ev.Userid); return HookResult.Continue; });
         RegisterEventHandler<EventPlayerSpawn>((ev, _) => { Schedule(ev.Userid); return HookResult.Continue; });
         if (hotReload)
@@ -132,7 +141,7 @@ public class VipTest : BasePlugin
 
     private void Schedule(CCSPlayerController? player)
     {
-        if (!_loaded || !IsHuman(player) || GetSession(player!) is not { Checked: false } session) return;
+        if (!_loaded || !IsHuman(player) || GetSession(player!) is not { Checked: false, RetryScheduled: false } session) return;
 
         var due = Server.TickedTime + JoinDelay;
         if (session.Pending is not null)
@@ -170,6 +179,7 @@ public class VipTest : BasePlugin
         // CSS releases the native timer after this callback. Remove only the managed entry.
         if (session.Timer is { } timer) Timers.Remove(timer);
         session.Timer = null;
+        session.RetryScheduled = false;
         if (!IsCurrent(session) || session.Checked || ResolvePlayer(session) is not { } player) return;
         RequestTrial(player, session, silent: true);
         ResumeDeferred(session);
@@ -231,6 +241,7 @@ public class VipTest : BasePlugin
             }
 
             var steam = player.AuthorizedSteamID;
+            if (silent) session.WaitingForAuthorization = steam is null;
             if (steam is null || _config.VipTestDuration <= 0 ||
                 (session.SteamId is { } previous && previous != steam.SteamId64)) return;
 
@@ -346,7 +357,12 @@ public class VipTest : BasePlugin
     {
         if (!_config.RetryOnDatabaseFailure) return;
         if (request.Silent)
+        {
+            // A queued spawn or a new spawn must not shorten the storage backoff.
+            request.Session.DeferredDue = 0;
+            request.Session.RetryScheduled = true;
             ScheduleAt(request.Session, Server.TickedTime + DatabaseRetryDelay);
+        }
         else
             _api.PrintToChat(player, "Пробный VIP временно недоступен. Попробуйте позже.");
     }

@@ -129,6 +129,23 @@ Run("late authorization and temporary VIP", () =>
     f.Wait(() => !f.Claimed.IsEmpty);
 });
 
+Run("authorization after the last automatic deadline", () =>
+{
+    using var f = new Fixture();
+    var p = f.Player();
+    var steam = p.AuthorizedSteamID!;
+    p.AuthorizedSteamID = null;
+    f.Join(p);
+    f.Spawn(p);
+    f.Advance(5);
+    Check(f.Claimed.IsEmpty && f.Plugin.Timers.Count == 0, "unauthorized player polled");
+    p.AuthorizedSteamID = steam;
+    f.Plugin.Listen<Listeners.OnClientAuthorized>(d => d(p.Slot, steam));
+    Check(f.Plugin.Timers.Count == 1, "late authorization lost the only automatic check");
+    f.Advance(10);
+    f.Wait(() => !f.Claimed.IsEmpty);
+});
+
 Run("manual-first grant, cookie and duplicate suppression", () =>
 {
     using var f = new Fixture();
@@ -313,6 +330,28 @@ Run("database failure default and server 33 retry", () =>
     }
     legacy.Disconnect(player);
     Check(legacy.Plugin.Timers.Count == 0 && legacy.Api.Grants.Count == 0, "retry survived disconnect");
+});
+
+Run("spawns cannot bypass database retry delay", () =>
+{
+    using var f = new Fixture("""{"VipTestGroup":"VIP","AutoGrantOnJoin":true,"RetryOnDatabaseFailure":true}""");
+    var p = f.Player();
+    f.Claim = (_, _) => Task.FromException<TrialSession?>(new IOException("database"));
+    f.Join(p);
+    f.Advance(2);
+    f.Spawn(p);
+    f.Advance(5);
+    f.Wait(() => f.Plugin.Timers.Count == 1);
+    Check(f.Plugin.Timers.Single().Due == 20, "deferred spawn bypassed retry delay");
+    for (var t = 6; t < 20; t++)
+    {
+        f.Advance(t);
+        f.Spawn(p);
+        Check(f.Plugin.Timers.Single().Due == 20, "new spawn moved retry deadline");
+    }
+    f.Advance(20);
+    f.Wait(() => f.Plugin.Timers.Count == 1);
+    Check(f.Claimed.Values.Single() == 2 && f.Plugin.Timers.Single().Due == 35, "retry cadence drifted");
 });
 
 Run("initialization failure recovers", () =>
