@@ -19,7 +19,8 @@ reserving a trial. Do not delete redemption/session rows when expiring VIP privi
   "VipTestEnabled": true,
   "VipTestDuration": 3600,
   "VipTestGroup": "PREMIUM",
-  "AutoGrantOnJoin": true
+  "AutoGrantOnJoin": true,
+  "RetryOnDatabaseFailure": false
 }
 ```
 
@@ -30,12 +31,29 @@ Legacy `VipTestCooldown` and `VipTestCount` fields are ignored; there is no rese
 interval or configurable repeat count. VIP duration remains independent of the
 permanent redemption marker.
 
+Enable `RetryOnDatabaseFailure` when replacing the 2.0.2 installation on
+server 33. Automatic checks retry after 15 game seconds while the player
+is connected on the same map. Manual failures show the existing temporary
+unavailability message. With the default `false`, a storage failure has no
+scheduled retry. A later spawn or command can still retry.
+Existing 2.0.2 session rows keep their original group and expiry.
+
 Build with `dotnet build VIPCore/modules/VIP_Test/VIP_Test.csproj -c Release`.
-The assembly identity is `VIP_Test_Lifetime_2_1_0` to avoid collisions with the
+The assembly identity is `VIP_Test_Lifetime_2_2_0` to avoid collisions with the
 previous deployed assembly during live replacement. The checked-in distribution
 keeps the standard `plugins/VIP_Test/VIP_Test.dll` filename (and corresponding
 `.deps.json`/`.pdb` names) for normal CounterStrikeSharp discovery. When packaging
-a new build, copy the three `VIP_Test_Lifetime_2_1_0.*` files to those standard names.
+a new build, copy the three `VIP_Test_Lifetime_2_2_0.*` files to those standard names.
+Use the packaged 2.2.0 files for deployment. The tracked binaries in `build/`
+are the previous release. Keep Dapper and MySqlConnector alongside the module
+and use the server's shared VipCoreApi.
+
+The managed runtime harness exercises game callbacks with simulated timers,
+players and storage. Pass `-- --benchmark` for repeated-spawn measurements.
+
+```sh
+dotnet run --project VIPCore/tests/VIP_Test.RuntimeTests -c Release
+```
 Integration tests require an **empty disposable MySQL database**:
 
 ```sh
