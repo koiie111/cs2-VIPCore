@@ -1,4 +1,4 @@
-﻿using System.Text;
+﻿using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
@@ -13,7 +13,14 @@ namespace VIPCore;
 
 public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigReloadApi
 {
+    private static readonly Action<ILogger, string, object, Exception?> LogFeatureRead = LoggerMessage.Define<string, object>(
+        LogLevel.Debug, new EventId(0), "Checking feature: {feature} - {value}");
+
     private readonly VipCore _vipCore;
+    // The box is the exact current entry in VipGroup.Values. Replacing the value
+    // or reloading the configuration naturally drops the old cache entry.
+    private readonly ConditionalWeakTable<object, string> _stringValues = new();
+    private ConditionalWeakTable<VipFeatureBase, FeatureSubscriptions>? _detachedFeatures;
     private Dictionary<ulong, PlayerCookie> _playersCookie = [];
 
     public event Action<CCSPlayerController>? OnPlayerSpawn;
@@ -37,9 +44,14 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
     };
 
     public VipCoreApi(VipCore vipCore)
+        : this(vipCore, Path.Combine(Application.RootDirectory, "configs/plugins/VIPCore/"))
+    {
+    }
+
+    internal VipCoreApi(VipCore vipCore, string coreConfigDirectory)
     {
         _vipCore = vipCore;
-        CoreConfigDirectory = Path.Combine(Application.RootDirectory, "configs/plugins/VIPCore/");
+        CoreConfigDirectory = coreConfigDirectory;
     }
 
     public void CoreReady()
@@ -67,6 +79,14 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
                 OnSelectItem = vipFeatureBase.OnSelectItem
             })) return;
 
+        if (_detachedFeatures?.TryGetValue(vipFeatureBase, out var detached) == true)
+        {
+            _detachedFeatures.Remove(vipFeatureBase);
+            if (detached.Spawn) OnPlayerSpawn += vipFeatureBase.OnPlayerSpawn;
+            if (detached.Loaded) PlayerLoaded += vipFeatureBase.OnPlayerLoaded;
+            if (detached.Removed) PlayerRemoved += vipFeatureBase.OnPlayerRemoved;
+        }
+
         foreach (var (steamId, user) in _vipCore.Users)
         {
             if (user.FeatureState.ContainsKey(key)) continue;
@@ -81,12 +101,35 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
     {
         // Group values belong to vip.json and are needed when the module registers again.
         var key = vipFeatureBase.Feature;
+        // A feature may have detached some of its default handlers itself.
+        // Remember only those we removed, in case this same instance registers again.
+        if (_detachedFeatures?.TryGetValue(vipFeatureBase, out _) != true)
+        {
+            var spawn = RemoveSubscription(ref OnPlayerSpawn, vipFeatureBase.OnPlayerSpawn);
+            var loaded = RemoveSubscription(ref PlayerLoaded, vipFeatureBase.OnPlayerLoaded);
+            var removed = RemoveSubscription(ref PlayerRemoved, vipFeatureBase.OnPlayerRemoved);
+            (_detachedFeatures ??= new()).Add(vipFeatureBase, new(spawn, loaded, removed));
+        }
+
         if (!_vipCore.Features.TryGetValue(key, out var registered) ||
             registered.OnSelectItem != vipFeatureBase.OnSelectItem ||
             !_vipCore.Features.TryRemove(new KeyValuePair<string, Feature>(key, registered))) return;
 
         _vipCore.PrintLogInfo(
             "Feature '{feature}' unregistered successfully", vipFeatureBase.Feature);
+    }
+
+    private sealed record FeatureSubscriptions(bool Spawn, bool Loaded, bool Removed);
+
+    private static bool RemoveSubscription<T>(ref T? handlers, T handler) where T : Delegate
+    {
+        while (true)
+        {
+            var before = Volatile.Read(ref handlers);
+            var after = (T?)Delegate.Remove(before, handler);
+            if (ReferenceEquals(before, after)) return false;
+            if (ReferenceEquals(Interlocked.CompareExchange(ref handlers, after, before), before)) return true;
+        }
     }
 
     public IEnumerable<(string feature, object value)> GetAllRegisteredFeatures()
@@ -191,6 +234,7 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
     public void UpdateClientVip(CCSPlayerController player, string name = "", string group = "", int time = -1)
     {
         var steamId = new SteamID(VipCore.GetPlayerSteamId(player));
+        _vipCore.InvalidateVipOperation(player.Slot);
 
         Task.Run(() => _vipCore.Database.UpdateUserVip(steamId.AccountId, name, group, time));
 
@@ -214,32 +258,29 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
             return;
         }
 
-        var accountId = authSteamId.AccountId;
-        var steamId64 = authSteamId.SteamId64;
-
-        Task.Run(() => SetClientVipAsync(player, name, accountId, group, time, steamId64));
+        var operation = _vipCore.BeginVipOperation(player.Slot, authSteamId.SteamId64);
+        var user = _vipCore.CreateNewUser(authSteamId.AccountId, name, group, time);
+        _ = Task.Run(() => SetClientVipAsync(operation, user));
     }
 
-    private async Task SetClientVipAsync(CCSPlayerController player, string name, int accountId, string group, int time,
-        ulong steamId64)
+    private async Task SetClientVipAsync(VipCore.PlayerOperation operation, User user)
     {
         try
         {
-            var user = _vipCore.CreateNewUser(accountId, name, group, time);
-            await _vipCore.Database.UpdateUserInDb(user);
+            if (!await _vipCore.Database.UpdateUserInDb(user)) return;
 
             await Server.NextFrameAsync(() =>
             {
-                if (!player.IsValid || player.AuthorizedSteamID?.SteamId64 != steamId64 ||
-                    !_vipCore.Users.ContainsKey(steamId64)) return;
-                _vipCore.Users[steamId64] = user;
-                _vipCore.SetClientFeature(steamId64, group);
-                OnPlayerLoaded(player, group);
+                if (_vipCore.ResolveOperation(operation) is not { } player ||
+                    !_vipCore.Users.TryGetValue(operation.SteamId, out var previous) ||
+                    !_vipCore.Users.TryUpdate(operation.SteamId, user, previous)) return;
+                _vipCore.SetClientFeature(operation.SteamId, user.group);
+                OnPlayerLoaded(player, user.group);
             });
         }
-        catch (Exception e)
+        catch (Exception ex)
         {
-            Console.WriteLine(e);
+            _vipCore.Logger.LogError(ex, "Failed to set VIP for account {AccountId}", user.account_id);
         }
     }
 
@@ -271,6 +312,7 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
         var steamId64 = authSteamId.SteamId64;
 
         var user = _vipCore.CreateNewUser(accountId, name, group, time);
+        _vipCore.InvalidateVipOperation(player.Slot);
         _vipCore.Users.TryAdd(steamId64, user);
         _vipCore.SetClientFeature(steamId64, group);
         _vipCore.IsClientVip[player.Slot] = true;
@@ -278,7 +320,8 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
 
         if (!isTemporary)
         {
-            Task.Run(() => _vipCore.Database.AddUserToDb(user));
+            var snapshot = user.CopyDatabaseFields();
+            _ = Task.Run(() => _vipCore.Database.AddUserToDb(snapshot));
         }
     }
 
@@ -289,22 +332,12 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
         if (!_vipCore.Users.TryGetValue(steamId.SteamId64, out var user))
             throw new InvalidOperationException("player not found");
 
+        _vipCore.InvalidateVipOperation(player.Slot);
         OnPlayerRemoved(player, user.group);
         _vipCore.IsClientVip[player.Slot] = false;
-        Task.Run(() => RemoveClientVipAsync(steamId));
-    }
-
-    private async Task RemoveClientVipAsync(SteamID steamId)
-    {
-        try
-        {
-            _vipCore.Users.Remove(steamId.SteamId64, out _);
-            await _vipCore.Database.RemoveUserFromDb(steamId.AccountId);
-        }
-        catch (Exception e)
-        {
-            Console.WriteLine(e);
-        }
+        _vipCore.Users.TryRemove(new KeyValuePair<ulong, User>(steamId.SteamId64, user));
+        var accountId = steamId.AccountId;
+        _ = Task.Run(() => _vipCore.Database.RemoveUserFromDb(accountId));
     }
 
     public void PrintToChat(CCSPlayerController player, string message)
@@ -354,20 +387,29 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
         return OnPlayerUseFeature?.Invoke(player, feature, state, type);
     }
 
-    public T GetFeatureValue<T>(CCSPlayerController player, string feature)
+    public T GetFeatureValue<T>(CCSPlayerController player, string feature) =>
+        GetFeatureValue<T>(VipCore.GetPlayerSteamId(player), feature);
+
+    internal T GetFeatureValue<T>(ulong steamId, string feature)
     {
-        if (!_vipCore.Users.TryGetValue(VipCore.GetPlayerSteamId(player), out var user))
+        if (!_vipCore.Users.TryGetValue(steamId, out var user))
             throw new InvalidOperationException("User not found.");
 
         if (_vipCore.Config.Groups.TryGetValue(user.group, out var vipGroup))
         {
             if (vipGroup.Values.TryGetValue(feature, out var value))
             {
-                _vipCore.PrintLogInfo(
-                    "Checking feature: {feature} - {value}", feature, value);
+                if (_vipCore.CoreConfig.VipLogging)
+                    LogFeatureRead(_vipCore.Logger, feature, value, null);
                 try
                 {
-                    return ((JsonElement)value).Deserialize<T>(_jsonSerializerOptions)!;
+                    if (typeof(T) == typeof(string) && value is JsonElement { ValueKind: JsonValueKind.String })
+                    {
+                        var parsed = _stringValues.GetValue(value, static raw => ReadString((JsonElement)raw)!);
+                        return Unsafe.As<string, T>(ref parsed);
+                    }
+
+                    return ReadJsonValue<T>((JsonElement)value);
                 }
                 catch (JsonException)
                 {
@@ -380,6 +422,47 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
 
         _vipCore.PrintLogError("Feature not found, returning default value: {empty}", "Empty");
         throw new KeyNotFoundException($"Feature '{feature}' not found.");
+    }
+
+    private T ReadJsonValue<T>(JsonElement element)
+    {
+        // Keep the serializer on mismatched types so callers get the original errors.
+        if (typeof(T) == typeof(int) && element.ValueKind == JsonValueKind.Number &&
+            element.TryGetInt32(out var integer))
+            return Unsafe.As<int, T>(ref integer);
+        if (typeof(T) == typeof(float) && element.ValueKind == JsonValueKind.Number &&
+            element.TryGetSingle(out var number))
+            return Unsafe.As<float, T>(ref number);
+        if (typeof(T) == typeof(bool) && element.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            var boolean = element.ValueKind == JsonValueKind.True;
+            return Unsafe.As<bool, T>(ref boolean);
+        }
+        if (typeof(T) == typeof(string) && element.ValueKind is JsonValueKind.String or JsonValueKind.Null)
+        {
+            var value = ReadString(element);
+            return Unsafe.As<string?, T>(ref value);
+        }
+        if (typeof(T) == typeof(JsonElement) && element.ValueKind != JsonValueKind.Undefined)
+        {
+            var value = element.Clone();
+            return Unsafe.As<JsonElement, T>(ref value);
+        }
+
+        return element.Deserialize<T>(_jsonSerializerOptions)!;
+    }
+
+    private static string? ReadString(JsonElement element)
+    {
+        try
+        {
+            return element.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // The serializer reports malformed escaped strings as JsonException.
+            return element.Deserialize<string>();
+        }
     }
 
     public T LoadConfig<T>(string name, string path)
@@ -442,7 +525,7 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
                     case T typedValue:
                         return typedValue;
                     case JsonElement jsonElement:
-                        return jsonElement.Deserialize<T>(_jsonSerializerOptions)!;
+                        return ReadJsonValue<T>(jsonElement);
                 }
 
                 var jsonString = featureValue.ToString();
@@ -484,9 +567,8 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
     {
         var filePath = Path.Combine(CoreConfigDirectory, "vip_core_cookie.json");
 
-        var cookiesList = _playersCookie.Values.ToList();
-        var jsonContent = JsonSerializer.Serialize(cookiesList, _jsonSerializerOptions);
-
-        File.WriteAllText(filePath, jsonContent);
+        // Serialize before opening the file, so a failed converter leaves the previous file intact.
+        var json = JsonSerializer.SerializeToUtf8Bytes(_playersCookie.Values, _jsonSerializerOptions);
+        File.WriteAllBytes(filePath, json);
     }
 }

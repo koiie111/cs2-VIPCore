@@ -1,11 +1,7 @@
 ﻿using System.Data;
-using CounterStrikeSharp.API;
-using CounterStrikeSharp.API.Core;
-using CounterStrikeSharp.API.Modules.Entities;
 using Dapper;
 using Microsoft.Extensions.Logging;
 using MySqlConnector;
-using Serilog;
 using ILogger = Microsoft.Extensions.Logging.ILogger;
 
 namespace VIPCore;
@@ -135,7 +131,7 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         }
     }
 
-    public async Task UpdateUserInDb(User user)
+    internal async Task<bool> UpdateUserInDb(User user)
     {
         try
         {
@@ -152,7 +148,7 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
             if (existingUser == null)
             {
                 vipCore.PrintLogWarning("User does not exist");
-                return;
+                return false;
             }
 
             await connection.ExecuteAsync(@"
@@ -167,10 +163,12 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
 
             vipCore.PrintLogInfo("Player '{name} [{accId}]' has been successfully updated", user.name,
                 user.account_id);
+            return true;
         }
         catch (Exception e)
         {
             logger.LogError(e.ToString());
+            return false;
         }
     }
 
@@ -245,89 +243,81 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         }
     }
 
-    public async Task<List<User?>?> GetUserFromDb(int accId)
+    internal async Task<User?> GetActiveUser(int accountId)
     {
-        try
-        {
-            await using var connection = new MySqlConnection(dbConnectionString);
-            await connection.OpenAsync();
-            var serverId = await GetServerId(connection);
-            var user = await connection.QueryAsync<User?>(
-                "SELECT * FROM `vip_users` WHERE `account_id` = @AccId AND sid = @sid AND (expires > @CurrTime OR expires = 0)",
-                new { AccId = accId, sid = serverId, CurrTime = DateTime.UtcNow.GetUnixEpoch() }
-            );
-
-            return user.ToList();
-        }
-        catch (Exception e)
-        {
-            logger.LogError(e.ToString());
-        }
-
-        return null;
+        await using var connection = new MySqlConnection(dbConnectionString);
+        await connection.OpenAsync();
+        var serverId = await ResolveServerId(connection);
+        return await connection.QuerySingleOrDefaultAsync<User>(
+            "SELECT * FROM vip_users WHERE account_id = @accountId AND sid = @serverId AND (expires > @now OR expires = 0)",
+            new { accountId, serverId, now = DateTime.UtcNow.GetUnixEpoch() });
     }
 
-    public async Task RemoveExpiredUsers(CCSPlayerController player, SteamID steamId)
+    internal async Task UpdatePlayerName(int accountId, string name)
     {
         try
         {
             await using var connection = new MySqlConnection(dbConnectionString);
             await connection.OpenAsync();
-            var serverId = await GetServerId(connection);
+            var serverId = await ResolveServerId(connection);
+            await connection.ExecuteAsync(
+                "UPDATE vip_users SET name = @name WHERE account_id = @accountId AND sid = @serverId",
+                new { accountId, serverId, name });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to save player name for VIP account {AccountId}", accountId);
+        }
+    }
 
-            var expiredUsers = await connection.QueryAsync<User>(
-                "SELECT * FROM vip_users WHERE account_id = @AccId AND sid = @sid AND expires < @CurrentTime AND expires > 0",
-                new
-                {
-                    AccId = steamId.AccountId,
-                    sid = serverId,
-                    CurrentTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                });
-            Console.WriteLine($"Removing expired VIPS, Current time: {DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
+    internal async Task<List<User>> RemoveExpiredOnlineUsers(int[] accountIds, int now)
+    {
+        var removed = new List<User>();
+        if (accountIds.Length == 0) return removed;
 
-            foreach (var user in expiredUsers)
+        await using var connection = new MySqlConnection(dbConnectionString);
+        await connection.OpenAsync();
+        var serverId = await ResolveServerId(connection);
+        var expired = await connection.QueryAsync<User>(
+            "SELECT * FROM vip_users WHERE account_id IN @accountIds AND sid = @serverId AND expires > 0 AND expires < @now",
+            new { accountIds, serverId, now });
+
+        foreach (var user in expired)
+        {
+            try
             {
-                // A renewal may have replaced the expiry since the SELECT.
+                // A concurrent renewal changes expires, so the delete will match no row.
                 var deleted = await connection.ExecuteAsync(
-                    "DELETE FROM vip_users WHERE account_id = @AccId AND sid = @sid AND expires = @expires",
-                    new { AccId = user.account_id, user.sid, user.expires });
+                    "DELETE FROM vip_users WHERE account_id = @account_id AND sid = @sid AND expires = @expires",
+                    new { user.account_id, user.sid, user.expires });
                 if (deleted == 0) continue;
 
-                await Server.NextFrameAsync(() =>
-                {
-                    if (!player.IsValid || player.AuthorizedSteamID?.AccountId != user.account_id) return;
-                    if (vipCore.Users.TryGetValue(steamId.SteamId64, out var current) &&
-                        (current.expires == 0 || current.expires > DateTimeOffset.UtcNow.ToUnixTimeSeconds())) return;
-                    vipCore.PrintToChat(player, vipCore.Localizer["vip.Expired", user.group]);
-                    vipCore.VipApi.OnPlayerRemoved(player, user.group);
-                });
-
-                vipCore.PrintLogInfo("User '{name} [{accId}]' has been removed due to expired VIP status.", user.name,
-                    user.account_id);
+                removed.Add(user);
+                vipCore.PrintLogInfo("User '{name} [{accId}]' has been removed due to expired VIP status.",
+                    user.name, user.account_id);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to delete expired VIP account {AccountId}", user.account_id);
             }
         }
-        catch (Exception e)
-        {
-            logger.LogError(e.ToString());
-        }
+
+        return removed;
+    }
+
+    private Task<long> ResolveServerId(IDbConnection connection)
+    {
+        var config = vipCore.CoreConfig;
+        return connection.ExecuteScalarAsync<long>(
+            "SELECT serverId FROM vip_servers WHERE serverIp = @ServerIP AND port = @ServerPort",
+            new { ServerIP = config.ServerIp, config.ServerPort });
     }
 
     private async Task<long> GetServerId(IDbConnection connection)
     {
         try
         {
-            const string query = """
-                                 SELECT `serverId`
-                                 FROM `vip_servers`
-                                 WHERE `serverIp` = @ServerIP AND `port` = @ServerPort;
-                                 """;
-
-            return await connection.ExecuteScalarAsync<long>(query,
-                new
-                {
-                    ServerIP = vipCore.CoreConfig.ServerIp,
-                    ServerPort = vipCore.CoreConfig.ServerPort
-                });
+            return await ResolveServerId(connection);
         }
         catch (Exception e)
         {

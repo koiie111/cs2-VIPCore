@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using MySqlConnector;
 using VipCoreApi;
 using static VipCoreApi.IVipCoreApi;
+using CssTimer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIPCore;
 
@@ -31,6 +32,10 @@ public class VipCore : BasePlugin
 
     public readonly bool[] IsClientVip = new bool[ClientSlotCount];
     private readonly uint[] _clientSessionGenerations = new uint[ClientSlotCount];
+    private readonly uint[] _vipOperationVersions = new uint[ClientSlotCount];
+    private readonly Dictionary<CssTimer, (int Slot, bool MapScoped)> _oneShots = new();
+    private bool _unloaded;
+    private int _refreshInProgress;
 
     public readonly ConcurrentDictionary<ulong, User> Users = new();
     public readonly ConcurrentDictionary<string, Feature> Features = new();
@@ -50,7 +55,10 @@ public class VipCore : BasePlugin
     {
         VipApi = new VipCoreApi(this);
         Capabilities.RegisterPluginCapability(_pluginCapability, () => VipApi);
-        Server.NextWorldUpdate(() => VipApi.CoreReady());
+        Server.NextWorldUpdate(() =>
+        {
+            if (!_unloaded) VipApi.CoreReady();
+        });
 
         LoadConfig();
 
@@ -63,6 +71,37 @@ public class VipCore : BasePlugin
         SetupTimers();
 
         AddCommand("css_vip", "command that opens the VIP MENU", (player, _) => CreateMenu(player));
+    }
+
+    public override void Unload(bool hotReload)
+    {
+        _unloaded = true;
+        CancelOneShots();
+    }
+
+    private void ScheduleOneShot(float delay, int slot, bool mapScoped, Action callback)
+    {
+        CssTimer timer = null!;
+        timer = AddTimer(delay, () =>
+        {
+            _oneShots.Remove(timer);
+            Timers.Remove(timer);
+            if (!_unloaded) callback();
+        });
+        // Only this plugin cancels these timers. This keeps the list of live native
+        // handles accurate regardless of when CSS clears its map-scoped timers.
+        _oneShots.Add(timer, (slot, mapScoped));
+    }
+
+    private void CancelOneShots(int? slot = null, bool mapOnly = false)
+    {
+        foreach (var (timer, owner) in _oneShots)
+        {
+            if (slot.HasValue && owner.Slot != slot || mapOnly && !owner.MapScoped) continue;
+            _oneShots.Remove(timer);
+            Timers.Remove(timer);
+            timer.Kill();
+        }
     }
 
     private void LoadConfig()
@@ -84,8 +123,9 @@ public class VipCore : BasePlugin
     {
         RegisterListener<Listeners.OnClientDisconnect>(slot =>
         {
-            if ((uint)slot < ClientSlotCount)
-                _clientSessionGenerations[slot]++;
+            if ((uint)slot >= ClientSlotCount) return;
+            _clientSessionGenerations[slot]++;
+            CancelOneShots(slot);
         });
 
         RegisterListener<Listeners.OnClientAuthorized>((slot, id) =>
@@ -93,11 +133,15 @@ public class VipCore : BasePlugin
             var player = Utilities.GetPlayerFromSlot(slot);
             if (player is null || !player.IsValid) return;
 
-            Task.Run(() => OnClientAuthorizedAsync(player, id));
+            _ = OnClientAuthorizedAsync(player, id);
         });
 
         RegisterListener<Listeners.OnMapStart>(_ => VipApi.LoadCookies());
-        RegisterListener<Listeners.OnMapEnd>(() => VipApi.SaveCookies());
+        RegisterListener<Listeners.OnMapEnd>(() =>
+        {
+            CancelOneShots(mapOnly: true);
+            VipApi.SaveCookies();
+        });
         RegisterEventHandler<EventServerShutdown>((@event, info) =>
         {
             VipApi.SaveCookies();
@@ -113,8 +157,11 @@ public class VipCore : BasePlugin
         var player = @event.Userid;
         if (player == null) return HookResult.Continue;
 
-        IsClientVip[player.Slot] = false;
-        var steamId = GetPlayerSteamId(player);
+        var slot = player.Slot;
+        if ((uint)slot >= ClientSlotCount) return HookResult.Continue;
+        IsClientVip[slot] = false;
+        var authAccId = player.AuthorizedSteamID;
+        var steamId = authAccId?.SteamId64 ?? player.SteamID;
         if (!Users.TryRemove(steamId, out var user)) return HookResult.Continue;
 
         foreach (var (key, state) in user.FeatureState)
@@ -124,11 +171,11 @@ public class VipCore : BasePlugin
                 VipApi.SetPlayerCookie(steamId, key, (int)state);
         }
 
-        var authAccId = player.AuthorizedSteamID;
         if (authAccId == null) return HookResult.Continue;
 
+        var accountId = authAccId.AccountId;
         var playerName = player.PlayerName;
-        Task.Run(() => Database.UpdateUserVip(authAccId.AccountId, name: playerName));
+        if (playerName.Length > 0) _ = Task.Run(() => Database.UpdatePlayerName(accountId, playerName));
 
         return HookResult.Continue;
     }
@@ -140,25 +187,28 @@ public class VipCore : BasePlugin
             return HookResult.Continue;
 
         var slot = player.Slot;
-        if (player.IsBot || !IsClientVip[slot])
+        if ((uint)slot >= ClientSlotCount || player.IsBot || !IsClientVip[slot])
             return HookResult.Continue;
 
         // CS2 can reuse the same controller handle when a client reconnects to its slot.
         var sessionGeneration = _clientSessionGenerations[slot];
-        AddTimer(Config.Delay, () =>
+        var userId = player.UserId;
+        ScheduleOneShot(Config.Delay, slot, mapScoped: true, () =>
         {
-            if (sessionGeneration != _clientSessionGenerations[slot] ||
-                !player.IsValid || player.Connected != PlayerConnectedState.Connected) return;
+            if (sessionGeneration != _clientSessionGenerations[slot]) return;
+            var current = Utilities.GetPlayerFromSlot(slot);
+            if (current is not { IsValid: true, Connected: PlayerConnectedState.Connected } ||
+                current.UserId != userId) return;
 
             try
             {
-                VipApi.PlayerSpawn(player);
+                VipApi.PlayerSpawn(current);
             }
             catch (Exception ex)
             {
                 Logger.LogError($"Exception in VipApi.PlayerSpawn: {ex}");
             }
-        }, TimerFlags.STOP_ON_MAPCHANGE);
+        });
 
         return HookResult.Continue;
     }
@@ -176,73 +226,168 @@ public class VipCore : BasePlugin
 
     private void RefreshOnlineVipStatuses()
     {
+        var checkDatabase = Volatile.Read(ref _refreshInProgress) == 0;
+        Dictionary<int, PlayerOperation>? online = checkDatabase ? new() : null;
+        var now = DateTime.UtcNow.GetUnixEpoch();
         var lostAccess = false;
         foreach (var player in Utilities.GetPlayers())
         {
             if (!player.IsValid || player.AuthorizedSteamID is not { } authId) continue;
 
-            Task.Run(() => Database.RemoveExpiredUsers(player, authId));
-            lostAccess |= RefreshVipStatus(player);
+            var slot = player.Slot;
+            if ((uint)slot >= ClientSlotCount) continue;
+            online?.TryAdd(authId.AccountId, CaptureOperation(slot, authId.SteamId64));
+            lostAccess |= RefreshVipStatus(player, slot, authId.SteamId64, now);
         }
 
         // Temporary grants have no database row to trigger PlayerRemoved on expiry.
         if (lostAccess) VipApi.NotifyFeatureAvailabilityChanged();
+
+        if (online is not { Count: > 0 } || Interlocked.Exchange(ref _refreshInProgress, 1) != 0) return;
+        var accountIds = online.Keys.ToArray();
+        _ = Task.Run(() => RemoveExpiredOnlineUsersAsync(online, accountIds, now));
+    }
+
+    private async Task RemoveExpiredOnlineUsersAsync(Dictionary<int, PlayerOperation> online, int[] accountIds, int now)
+    {
+        try
+        {
+            var removed = await Database.RemoveExpiredOnlineUsers(accountIds, now);
+            if (removed.Count == 0) return;
+
+            await Server.NextWorldUpdateAsync(() =>
+            {
+                var currentTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                foreach (var user in removed)
+                {
+                    var operation = online[user.account_id];
+                    if (ResolveOperation(operation, requireLatest: false) is not { } player) continue;
+                    if (Users.TryGetValue(operation.SteamId, out var current) &&
+                        (current.expires == 0 || current.expires > currentTime)) continue;
+
+                    try
+                    {
+                        PrintToChat(player, Localizer["vip.Expired", user.group]);
+                        VipApi.OnPlayerRemoved(player, user.group);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogError(ex, "Failed to notify player of expired VIP account {AccountId}", user.account_id);
+                    }
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to clean up expired online VIP records");
+        }
+        finally
+        {
+            Volatile.Write(ref _refreshInProgress, 0);
+        }
     }
 
     private bool RefreshVipStatus(CCSPlayerController player)
     {
+        if (!player.IsValid) return false;
         var slot = player.Slot;
+        if ((uint)slot >= ClientSlotCount) return false;
+        var steamId = player.IsBot ? null : player.AuthorizedSteamID?.SteamId64;
+        return RefreshVipStatus(player, slot, steamId, DateTime.UtcNow.GetUnixEpoch());
+    }
+
+    private bool RefreshVipStatus(CCSPlayerController player, int slot, ulong? steamId, int now)
+    {
         var wasVip = IsClientVip[slot];
-        var isVip = IsUserActiveVip(player);
+        var isVip = IsUserActiveVip(player, steamId, now);
         IsClientVip[slot] = isVip;
         // Authorization while css_vip_enable was off left modules without a PlayerLoaded event.
-        if (!wasVip && isVip && Users.TryGetValue(GetPlayerSteamId(player), out var user))
+        if (!wasVip && isVip && steamId is { } id && Users.TryGetValue(id, out var user))
             VipApi.OnPlayerLoaded(player, user.group);
         return wasVip && !isVip;
     }
 
-    public async Task OnClientAuthorizedAsync(CCSPlayerController player, SteamID steamId)
+    internal readonly record struct PlayerOperation(int Slot, ulong SteamId, uint Session, uint Version);
+
+    private PlayerOperation CaptureOperation(int slot, ulong steamId) =>
+        new(slot, steamId, _clientSessionGenerations[slot], _vipOperationVersions[slot]);
+
+    internal void InvalidateVipOperation(int slot)
+    {
+        if ((uint)slot < ClientSlotCount) _vipOperationVersions[slot]++;
+    }
+
+    internal PlayerOperation BeginVipOperation(int slot, ulong steamId)
+    {
+        InvalidateVipOperation(slot);
+        return CaptureOperation(slot, steamId);
+    }
+
+    internal bool IsCurrentOperation(PlayerOperation operation, bool requireLatest = true) =>
+        !_unloaded && operation.Session == _clientSessionGenerations[operation.Slot] &&
+        (!requireLatest || operation.Version == _vipOperationVersions[operation.Slot]);
+
+    internal CCSPlayerController? ResolveOperation(PlayerOperation operation, bool requireLatest = true)
+    {
+        if (!IsCurrentOperation(operation, requireLatest)) return null;
+
+        var player = Utilities.GetPlayerFromSlot(operation.Slot);
+        return player is { IsValid: true } && player.AuthorizedSteamID?.SteamId64 == operation.SteamId
+            ? player
+            : null;
+    }
+
+    public Task OnClientAuthorizedAsync(CCSPlayerController player, SteamID steamId)
+    {
+        var slot = player.Slot;
+        if ((uint)slot >= ClientSlotCount || _unloaded) return Task.CompletedTask;
+        var operation = BeginVipOperation(slot, steamId.SteamId64);
+        var accountId = steamId.AccountId;
+        return Task.Run(() => LoadVipAsync(operation, accountId));
+    }
+
+    private async Task LoadVipAsync(PlayerOperation operation, int accountId)
     {
         try
         {
-            var userFromDb = await Database.GetUserFromDb(steamId.AccountId);
-            if (userFromDb == null) return;
-
-            var user = userFromDb.OfType<User>().FirstOrDefault(u => u.sid == CoreConfig.ServerId);
+            var user = await Database.GetActiveUser(accountId);
             await Server.NextFrameAsync(() =>
             {
-                if (!player.IsValid || player.AuthorizedSteamID?.SteamId64 != steamId.SteamId64) return;
-                if (user == null)
+                if (ResolveOperation(operation) is not { } player) return;
+                var steamId = operation.SteamId;
+                var slot = operation.Slot;
+                if (user == null || user.sid != CoreConfig.ServerId)
                 {
-                    IsClientVip[player.Slot] = false;
-                    if (Users.TryRemove(steamId.SteamId64, out var previous))
+                    IsClientVip[slot] = false;
+                    if (Users.TryRemove(steamId, out var previous))
                         VipApi.OnPlayerRemoved(player, previous.group);
                     return;
                 }
 
-                Users[steamId.SteamId64] = user;
-                SetClientFeature(steamId.SteamId64, user.group);
-                IsClientVip[player.Slot] = IsUserActiveVip(player);
-                if (!IsClientVip[player.Slot])
+                Users[steamId] = user;
+                SetClientFeature(steamId, user.group);
+                IsClientVip[slot] = IsUserActiveVip(player, steamId, DateTime.UtcNow.GetUnixEpoch());
+                if (!IsClientVip[slot])
                 {
                     VipApi.OnPlayerRemoved(player, user.group);
                     return;
                 }
 
                 VipApi.OnPlayerLoaded(player, user.group);
+                if (!IsCurrentOperation(operation)) return;
                 var timeRemaining = DateTimeOffset.FromUnixTimeSeconds(user.expires);
-                AddTimer(5.0f, () =>
+                ScheduleOneShot(5.0f, slot, mapScoped: false, () =>
                 {
-                    if (player.IsValid && player.AuthorizedSteamID?.SteamId64 == steamId.SteamId64)
-                        PrintToChat(player, Localizer["vip.WelcomeToTheServer", user.name] + (user.expires == 0
+                    if (ResolveOperation(operation) is { } current)
+                        PrintToChat(current, Localizer["vip.WelcomeToTheServer", user.name] + (user.expires == 0
                             ? string.Empty
                             : Localizer["vip.Expires", user.group, timeRemaining.ToString("G")]));
                 });
             });
         }
-        catch (Exception e)
+        catch (Exception ex)
         {
-            Logger.LogError(e.ToString());
+            Logger.LogError(ex, "Failed to load VIP data for account {AccountId}", accountId);
         }
     }
 
@@ -316,14 +461,17 @@ public class VipCore : BasePlugin
 
     public void AddVip(CCSPlayerController? player, User user) // :)
     {
-        Task.Run(() => Database.AddUserToDb(user));
+        var snapshot = user.CopyDatabaseFields();
+        _ = Task.Run(() => Database.AddUserToDb(snapshot));
 
         if (player == null) return;
 
-        Users.TryAdd(GetPlayerSteamId(player), user);
+        var steamId = GetPlayerSteamId(player);
+        InvalidateVipOperation(player.Slot);
+        Users.TryAdd(steamId, user);
         IsClientVip[player.Slot] = true;
 
-        SetClientFeature(GetPlayerSteamId(player), user.group);
+        SetClientFeature(steamId, user.group);
         VipApi.OnPlayerLoaded(player, user.group);
     }
 
@@ -354,7 +502,9 @@ public class VipCore : BasePlugin
         if (player != null)
         {
             var steamId = GetPlayerSteamId(player);
-            VipApi.OnPlayerRemoved(player, Users[steamId].group);
+            InvalidateVipOperation(player.Slot);
+            if (Users.TryGetValue(steamId, out var user))
+                VipApi.OnPlayerRemoved(player, user.group);
 
             Users.TryRemove(steamId, out _);
             IsClientVip[player.Slot] = false;
@@ -401,6 +551,7 @@ public class VipCore : BasePlugin
             var steamId = GetPlayerSteamId(player);
             if (!Users.TryGetValue(steamId, out var user)) return;
 
+            InvalidateVipOperation(player.Slot);
             if (time >= 0) user.expires = time == 0 ? 0 : CalculateEndTimeInSeconds(time);
             if (vipGroup.Length > 0 && vipGroup != user.group)
             {
@@ -424,12 +575,8 @@ public class VipCore : BasePlugin
     {
         var target = Utils.GetPlayerFromSteamId(command.GetArg(1));
 
-        if (target == null) return;
-        if (target.AuthorizedSteamID == null) return;
-
-        var steamid = target.AuthorizedSteamID;
-
-        Task.Run(async () => await OnClientAuthorizedAsync(target, steamid));
+        if (target?.AuthorizedSteamID is { } steamId)
+            _ = OnClientAuthorizedAsync(target, steamId);
     }
 
     [RequiresPermissions("@css/root")]
@@ -604,7 +751,7 @@ public class VipCore : BasePlugin
     }
 
     internal static ulong GetPlayerSteamId(CCSPlayerController player) =>
-        GetPlayerSteamId(player.AuthorizedSteamID?.SteamId64, player.SteamID);
+        player.AuthorizedSteamID?.SteamId64 ?? player.SteamID;
 
     internal static ulong GetPlayerSteamId(ulong? authorizedSteamId, ulong controllerSteamId) =>
         authorizedSteamId ?? controllerSteamId;
@@ -614,28 +761,29 @@ public class VipCore : BasePlugin
         return IsClientVip[player.Slot];
     }
 
-    private bool IsUserActiveVip(CCSPlayerController player)
+    private bool IsUserActiveVip(CCSPlayerController player, ulong? steamId, int now)
     {
-        if (!IsCoreEnableConVar.Value || !Utils.IsValidEntity(player) || !player.IsValid || player.IsBot)
+        if (!IsCoreEnableConVar.Value || !player.IsValid || player.IsBot)
             return false;
 
-        var authorizedSteamId = player.AuthorizedSteamID;
-        if (authorizedSteamId == null)
+        if (steamId is not { } authorizedSteamId)
         {
             PrintLogError("{steamid} is null", "AuthorizedSteamId");
             return false;
         }
 
-        if (!Users.TryGetValue(authorizedSteamId.SteamId64, out var user))
+        if (!Users.TryGetValue(authorizedSteamId, out var user))
             return false;
 
-        if (user.expires != 0 && DateTime.UtcNow.GetUnixEpoch() > user.expires)
+        if (user.expires == 0) return true;
+
+        if (now > user.expires)
         {
-            Users.Remove(authorizedSteamId.SteamId64, out _);
+            Users.Remove(authorizedSteamId, out _);
             return false;
         }
 
-        return user.expires == 0 || DateTime.UtcNow.GetUnixEpoch() < user.expires;
+        return now < user.expires;
     }
 
     private void ReplyToCommand(CCSPlayerController? controller, string msg)
@@ -707,6 +855,16 @@ public class User
     public required string group { get; set; }
     public int expires { get; set; }
     public Dictionary<string, FeatureState> FeatureState { get; set; } = new();
+
+    internal User CopyDatabaseFields() => new()
+    {
+        account_id = account_id,
+        name = name,
+        lastvisit = lastvisit,
+        sid = sid,
+        group = group,
+        expires = expires
+    };
 }
 
 public class PlayerCookie
