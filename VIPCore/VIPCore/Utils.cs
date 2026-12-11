@@ -43,16 +43,18 @@ public static class Utils
             }
         }
 
-        return int.Parse(steamId);
+        var accountId = int.Parse(steamId);
+        player = Utilities.GetPlayers().Find(u => u.AuthorizedSteamID?.AccountId == accountId);
+        return accountId;
     }
 
     public static CCSPlayerController? GetPlayerFromSteamId(string steamId)
     {
         return Utilities.GetPlayers().Find(u =>
-            u.AuthorizedSteamID != null &&
-            (u.AuthorizedSteamID.SteamId2.ToString().Equals(steamId) ||
-            u.AuthorizedSteamID.SteamId64.ToString().Equals(steamId) ||
-            u.AuthorizedSteamID.AccountId.ToString().Equals(steamId)));
+            u.AuthorizedSteamID is { } auth &&
+            (auth.SteamId2.ToString().Equals(steamId) ||
+            auth.SteamId64.ToString().Equals(steamId) ||
+            auth.AccountId.ToString().Equals(steamId)));
     }
 
     public static string ReplaceFirstCharacter(string input)
