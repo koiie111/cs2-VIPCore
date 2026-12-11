@@ -234,12 +234,14 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
     public void UpdateClientVip(CCSPlayerController player, string name = "", string group = "", int time = -1)
     {
         var steamId = new SteamID(VipCore.GetPlayerSteamId(player));
+        _ = _vipCore.Database.UpdateUserVip(steamId.AccountId, name, group, time);
+
+        if (!_vipCore.Users.TryGetValue(steamId.SteamId64, out var user))
+        {
+            _ = _vipCore.OnClientAuthorizedAsync(player, steamId);
+            return;
+        }
         _vipCore.InvalidateVipOperation(player.Slot);
-
-        Task.Run(() => _vipCore.Database.UpdateUserVip(steamId.AccountId, name, group, time));
-
-        var user = _vipCore.Users.GetOrAdd(steamId.SteamId64, _ =>
-            _vipCore.CreateNewUser(steamId.AccountId, name, group, time));
         if (name.Length > 0) user.name = name;
         if (group.Length > 0) user.group = group;
         if (time >= 0) user.expires = time == 0 ? 0 : _vipCore.CalculateEndTimeInSeconds(time);
@@ -260,7 +262,7 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
 
         var operation = _vipCore.BeginVipOperation(player.Slot, authSteamId.SteamId64);
         var user = _vipCore.CreateNewUser(authSteamId.AccountId, name, group, time);
-        _ = Task.Run(() => SetClientVipAsync(operation, user));
+        _ = SetClientVipAsync(operation, user);
     }
 
     private async Task SetClientVipAsync(VipCore.PlayerOperation operation, User user)
@@ -271,11 +273,9 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
 
             await Server.NextFrameAsync(() =>
             {
-                if (_vipCore.ResolveOperation(operation) is not { } player ||
-                    !_vipCore.Users.TryGetValue(operation.SteamId, out var previous) ||
-                    !_vipCore.Users.TryUpdate(operation.SteamId, user, previous)) return;
-                _vipCore.SetClientFeature(operation.SteamId, user.group);
-                OnPlayerLoaded(player, user.group);
+                if (_vipCore.ResolveOperation(operation) is not { } player) return;
+                // This successful update may have superseded the initial login query.
+                _vipCore.ApplyStoredVip(player, operation, user);
             });
         }
         catch (Exception ex)
@@ -312,32 +312,25 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
         var steamId64 = authSteamId.SteamId64;
 
         var user = _vipCore.CreateNewUser(accountId, name, group, time);
-        _vipCore.InvalidateVipOperation(player.Slot);
-        _vipCore.Users.TryAdd(steamId64, user);
+        if (!_vipCore.TryRegisterGrant(player.Slot, steamId64, user, isTemporary)) return;
         _vipCore.SetClientFeature(steamId64, group);
         _vipCore.IsClientVip[player.Slot] = true;
-        OnPlayerLoaded(player, group);
-
         if (!isTemporary)
         {
             var snapshot = user.CopyDatabaseFields();
-            _ = Task.Run(() => _vipCore.Database.AddUserToDb(snapshot));
+            _ = _vipCore.Database.AddUserToDb(snapshot);
         }
+        OnPlayerLoaded(player, group);
     }
 
     public void RemoveClientVip(CCSPlayerController player)
     {
         var steamId = new SteamID(VipCore.GetPlayerSteamId(player));
 
-        if (!_vipCore.Users.TryGetValue(steamId.SteamId64, out var user))
+        if (!_vipCore.Users.ContainsKey(steamId.SteamId64))
             throw new InvalidOperationException("player not found");
 
-        _vipCore.InvalidateVipOperation(player.Slot);
-        OnPlayerRemoved(player, user.group);
-        _vipCore.IsClientVip[player.Slot] = false;
-        _vipCore.Users.TryRemove(new KeyValuePair<ulong, User>(steamId.SteamId64, user));
-        var accountId = steamId.AccountId;
-        _ = Task.Run(() => _vipCore.Database.RemoveUserFromDb(accountId));
+        _vipCore.RemoveVip(player, steamId.AccountId);
     }
 
     public void PrintToChat(CCSPlayerController player, string message)

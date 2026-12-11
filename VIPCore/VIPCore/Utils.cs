@@ -43,7 +43,9 @@ public static class Utils
             }
         }
 
-        return int.Parse(steamId);
+        var accountId = int.Parse(steamId);
+        player = Utilities.GetPlayers().Find(u => u.AuthorizedSteamID?.AccountId == accountId);
+        return accountId;
     }
 
     public static CCSPlayerController? GetPlayerFromSteamId(string steamId)

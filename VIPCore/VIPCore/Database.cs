@@ -8,6 +8,45 @@ namespace VIPCore;
 
 public class Database(VipCore vipCore, ILogger logger, string dbConnectionString)
 {
+    // Register the request before dispatching it. Task.Run alone can reorder a grant,
+    // a revoke and the next login. Other accounts must not wait for this account's SQL.
+    private readonly Dictionary<int, Task> _pending = new();
+
+    private Task<T> RunForAccount<T>(int accountId, Func<Task<T>> action)
+    {
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task previous;
+        lock (_pending)
+        {
+            previous = _pending.GetValueOrDefault(accountId, Task.CompletedTask);
+            _pending[accountId] = completed.Task;
+        }
+
+        return Task.Run(async () =>
+        {
+            try
+            {
+                await previous;
+                return await action();
+            }
+            finally
+            {
+                lock (_pending)
+                {
+                    if (_pending[accountId] == completed.Task) _pending.Remove(accountId);
+                }
+                completed.SetResult();
+            }
+        });
+    }
+
+    private Task RunForAccount(int accountId, Func<Task> action) =>
+        RunForAccount(accountId, async () =>
+        {
+            await action();
+            return true;
+        });
+
     public async Task CreateTable()
     {
         try
@@ -83,7 +122,7 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         {
             await using var connection = new MySqlConnection(dbConnectionString);
             await connection.OpenAsync();
-            var serverId = await GetServerId(connection);
+            var serverId = await ResolveServerId(connection);
 
             var existingUser = await connection.QuerySingleOrDefaultAsync<User>(
                 @"SELECT * FROM vip_users WHERE account_id = @AccId AND sid = @sid",
@@ -98,14 +137,18 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         }
     }
 
-    public async Task AddUserToDb(User user)
+    public Task AddUserToDb(User user) =>
+        RunForAccount(user.account_id, () => AddUserToDbAsync(user));
+
+    private async Task AddUserToDbAsync(User user)
     {
         try
         {
             await using var connection = new MySqlConnection(dbConnectionString);
             await connection.OpenAsync();
-            var serverId = await GetServerId(connection);
+            var serverId = await ResolveServerId(connection);
 
+            if (user.sid != serverId) return;
             var existingUser = await connection.QuerySingleOrDefaultAsync<User>(
                 @"SELECT * FROM vip_users WHERE account_id = @AccId AND sid = @sid", new
                 {
@@ -131,35 +174,22 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         }
     }
 
-    internal async Task<bool> UpdateUserInDb(User user)
+    internal Task<bool> UpdateUserInDb(User user) =>
+        RunForAccount(user.account_id, () => UpdateUserInDbAsync(user));
+
+    private async Task<bool> UpdateUserInDbAsync(User user)
     {
         try
         {
             await using var connection = new MySqlConnection(dbConnectionString);
             await connection.OpenAsync();
-            var serverId = await GetServerId(connection);
-            var existingUser = await connection.QuerySingleOrDefaultAsync<User>(
-                @"SELECT * FROM vip_users WHERE account_id = @AccId AND sid = @sid", new
-                {
-                    AccId = user.account_id,
-                    sid = serverId
-                });
-
-            if (existingUser == null)
-            {
-                vipCore.PrintLogWarning("User does not exist");
-                return false;
-            }
-
-            await connection.ExecuteAsync(@"
-            UPDATE 
-                vip_users
-            SET 
-                name = @name,
-                lastvisit = @lastvisit,
-                `group` = @group,
-                expires = @expires
-            WHERE account_id = @account_id AND sid = @sid;", user);
+            var serverId = await ResolveServerId(connection);
+            if (serverId != user.sid) return false;
+            var updated = await connection.ExecuteAsync("""
+                UPDATE vip_users SET name = @name, lastvisit = @lastvisit, `group` = @group, expires = @expires
+                WHERE account_id = @account_id AND sid = @sid
+                """, user);
+            if (updated == 0) return false;
 
             vipCore.PrintLogInfo("Player '{name} [{accId}]' has been successfully updated", user.name,
                 user.account_id);
@@ -172,46 +202,33 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         }
     }
 
-    public async Task UpdateUserVip(int accountId, string name = "", string group = "", int time = -1)
+    public Task UpdateUserVip(int accountId, string name = "", string group = "", int time = -1) =>
+        RunForAccount(accountId, () => UpdateUserVipAsync(accountId, name, group, time));
+
+    private async Task UpdateUserVipAsync(int accountId, string name, string group, int time)
     {
         try
         {
             await using var connection = new MySqlConnection(dbConnectionString);
             await connection.OpenAsync();
-            var serverId = await GetServerId(connection);
-            var existingUser = await connection.QuerySingleOrDefaultAsync<User>(
-                @"SELECT * FROM vip_users WHERE account_id = @AccId AND sid = @sid", new
-                {
-                    AccId = accountId,
-                    sid = serverId
-                });
-
-            if (existingUser == null)
+            var serverId = await ResolveServerId(connection);
+            // A partial edit must not write back a stale expiry after an external renewal.
+            int? expires = time < 0 ? null : time == 0 ? 0 : vipCore.CalculateEndTimeInSeconds(time);
+            var updated = await connection.ExecuteAsync("""
+                UPDATE vip_users
+                SET name = COALESCE(@name, name), `group` = COALESCE(@group, `group`),
+                    expires = COALESCE(@expires, expires)
+                WHERE account_id = @accountId AND sid = @serverId
+                """, new
             {
-                vipCore.PrintLogWarning($"User with account ID '{accountId}' does not exist");
-                return;
-            }
-
-            if (!string.IsNullOrEmpty(name))
-                existingUser.name = name;
-
-            if (!string.IsNullOrEmpty(group))
-                existingUser.group = group;
-
-            if (time > -1)
-                existingUser.expires = time == 0 ? 0 : vipCore.CalculateEndTimeInSeconds(time);
-
-            await connection.ExecuteAsync(@"
-            UPDATE 
-                vip_users
-            SET 
-                name = @name,
-                `group` = @group,
-                expires = @expires
-            WHERE account_id = @account_id AND sid = @sid;", existingUser);
-
-            vipCore.PrintLogInfo(
-                $"Player '{existingUser.name} [{accountId}]' VIP information has been successfully updated");
+                accountId, serverId, expires,
+                name = string.IsNullOrEmpty(name) ? null : name,
+                group = string.IsNullOrEmpty(group) ? null : group
+            });
+            if (updated == 0)
+                vipCore.PrintLogWarning("User with account ID '{accountId}' does not exist", accountId);
+            else
+                vipCore.PrintLogInfo("VIP information updated for account {accountId}", accountId);
         }
         catch (Exception e)
         {
@@ -219,23 +236,19 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         }
     }
 
-    public async Task RemoveUserFromDb(int accId)
+    public Task RemoveUserFromDb(int accId) =>
+        RunForAccount(accId, () => RemoveUserFromDbAsync(accId));
+
+    private async Task RemoveUserFromDbAsync(int accId)
     {
         try
         {
-            var existingUser = await GetExistingUserFromDb(accId);
-
-            if (existingUser == null)
-                return;
-
             await using var connection = new MySqlConnection(dbConnectionString);
             await connection.OpenAsync();
-            var serverId = await GetServerId(connection);
-            await connection.ExecuteAsync(@"
-            DELETE FROM vip_users
-        WHERE account_id = @AccId AND sid = @sid;", new { AccId = accId, sid = serverId });
-
-            vipCore.PrintLogInfo("Player {name}[{accId}] has been successfully removed", existingUser.name, accId);
+            var serverId = await ResolveServerId(connection);
+            var deleted = await connection.ExecuteAsync(
+                "DELETE FROM vip_users WHERE account_id = @accId AND sid = @serverId", new { accId, serverId });
+            if (deleted > 0) vipCore.PrintLogInfo("Removed VIP for account {accId}", accId);
         }
         catch (Exception e)
         {
@@ -243,7 +256,10 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         }
     }
 
-    internal async Task<User?> GetActiveUser(int accountId)
+    internal Task<User?> GetActiveUser(int accountId) =>
+        RunForAccount(accountId, () => GetActiveUserAsync(accountId));
+
+    private async Task<User?> GetActiveUserAsync(int accountId)
     {
         await using var connection = new MySqlConnection(dbConnectionString);
         await connection.OpenAsync();
@@ -253,7 +269,10 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
             new { accountId, serverId, now = DateTime.UtcNow.GetUnixEpoch() });
     }
 
-    internal async Task UpdatePlayerName(int accountId, string name)
+    internal Task UpdatePlayerName(int accountId, string name) =>
+        RunForAccount(accountId, () => UpdatePlayerNameAsync(accountId, name));
+
+    private async Task UpdatePlayerNameAsync(int accountId, string name)
     {
         try
         {
@@ -305,25 +324,15 @@ public class Database(VipCore vipCore, ILogger logger, string dbConnectionString
         return removed;
     }
 
-    private Task<long> ResolveServerId(IDbConnection connection)
+    private async Task<long> ResolveServerId(IDbConnection connection)
     {
         var config = vipCore.CoreConfig;
-        return connection.ExecuteScalarAsync<long>(
+        // Zero is a valid server ID. A missing or ambiguous endpoint must fail the operation.
+        var id = await connection.QuerySingleAsync<long>(
             "SELECT serverId FROM vip_servers WHERE serverIp = @ServerIP AND port = @ServerPort",
             new { ServerIP = config.ServerIp, config.ServerPort });
-    }
-
-    private async Task<long> GetServerId(IDbConnection connection)
-    {
-        try
-        {
-            return await ResolveServerId(connection);
-        }
-        catch (Exception e)
-        {
-            logger.LogError(e.ToString());
-        }
-
-        return -1;
+        if (id != config.ServerId)
+            throw new InvalidOperationException($"VIP server ID mismatch: expected {config.ServerId}, found {id}.");
+        return id;
     }
 }

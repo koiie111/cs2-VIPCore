@@ -109,6 +109,17 @@ Require(!core.IsCurrentOperation(later), "Manual change supersedes pending read"
 var disconnected = core.BeginVipOperation(1, Player);
 sessions[1]++;
 Require(!core.IsCurrentOperation(disconnected, requireLatest: false), "Slot reuse invalidates old session");
+var login = core.BeginVipOperation(1, Player);
+var paid = core.Users[Player];
+core.Users.Clear();
+var nightVip = new User { name = "test", group = "Night" };
+Require(core.TryRegisterGrant(1, Player, nightVip, isTemporary: true), "Temporary grant during login");
+Require(core.ShouldApplyVipLoad(login, paid), "A stored VIP supersedes a concurrent session grant");
+Require(!core.ShouldApplyVipLoad(login, null), "An empty login result preserves the session grant");
+core.Users.Clear();
+Require(core.TryRegisterGrant(1, Player, paid, isTemporary: false), "Persistent grant during login");
+Require(!core.ShouldApplyVipLoad(login, null) && !core.ShouldApplyVipLoad(login, paid),
+    "A persistent grant supersedes the pending login");
 if (int.TryParse(Environment.GetEnvironmentVariable("VIPCORE_TEST_DB_PORT"), out var databasePort))
     await DatabaseTests.Run(core, databasePort);
 Console.WriteLine("VIPCore runtime tests passed.");

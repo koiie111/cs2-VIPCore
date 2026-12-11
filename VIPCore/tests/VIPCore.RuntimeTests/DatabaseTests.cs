@@ -63,6 +63,43 @@ internal static class DatabaseTests
         await database.UpdatePlayerName(6, "updated");
         Require(await database.GetActiveUser(6) is { name: "updated" } user && user.expires == renewed,
             "Disconnect saves only the name");
+
+        await using (var locked = await connection.BeginTransactionAsync())
+        {
+            await connection.ExecuteAsync("UPDATE vip_users SET expires = @expires WHERE account_id = 6 AND sid = 17",
+                new { expires = renewed + 60 }, locked);
+            var edit = database.UpdateUserVip(6, group: "New");
+            var login = database.GetActiveUser(6);
+            Require(await database.GetActiveUser(3).WaitAsync(TimeSpan.FromSeconds(3)) != null,
+                "A blocked account does not delay a different account");
+            Require(!login.IsCompleted, "A login must wait for an earlier edit on the same account");
+            await locked.CommitAsync();
+            await edit;
+            Require(await login is { group: "New", name: "updated" } edited && edited.expires == renewed + 60,
+                "A partial update preserves an external renewal and is visible on the next login");
+        }
+        var grant = core.CreateNewUser(8, "eight", "QA", 0);
+        var add = database.AddUserToDb(grant);
+        var revoke = database.RemoveUserFromDb(8);
+        var reconnect = database.GetActiveUser(8);
+        await Task.WhenAll(add, revoke, reconnect);
+        Require(await reconnect == null && !await database.UpdateUserInDb(grant),
+            "Grant then revoke stays revoked on reconnect and a missing update reports failure");
+
+        await connection.ExecuteAsync("""
+            INSERT INTO vip_users (account_id,sid,name,lastvisit,`group`,expires)
+            VALUES (7,0,'other',0,'QA',@expired)
+            """, new { expired = now - 60 });
+        await connection.ExecuteAsync("DELETE FROM vip_servers WHERE serverId = 17");
+        var missingMapping = false;
+        try { await database.RemoveExpiredOnlineUsers([7], now); }
+        catch (InvalidOperationException) { missingMapping = true; }
+        Require(missingMapping, "Missing server mapping fails the pass");
+        Require(await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM vip_users WHERE sid = 0") == 1,
+            "Missing server mapping must not delete another server's VIPs under sid zero");
+        core.CoreConfig = new CoreConfig { ServerId = 0, ServerIp = "127.0.0.1", ServerPort = 29766, VipLogging = false };
+        await database.CreateTable();
+        Require((await database.RemoveExpiredOnlineUsers([7], now)).Count == 1, "Explicit server zero is valid");
         Console.WriteLine("VIPCore MySQL integration tests passed.");
     }
 
