@@ -77,9 +77,11 @@ public class VipTest : BasePlugin
         _initialized = true;
         if (!_config.VipTestEnabled) return;
 
-        using var core = JsonDocument.Parse(File.ReadAllText(Path.Combine(_api.CoreConfigDirectory, "vip_core.json")));
-        _serverId = core.RootElement.GetProperty("ServerId").GetInt32();
-        _timeMode = core.RootElement.GetProperty("TimeMode").GetInt32();
+        // Match VIPCore's comment handling and CoreConfig defaults for older configs.
+        using var core = JsonDocument.Parse(File.ReadAllText(Path.Combine(_api.CoreConfigDirectory, "vip_core.json")),
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
+        _serverId = core.RootElement.TryGetProperty("ServerId", out var id) ? id.GetInt32() : 0;
+        _timeMode = core.RootElement.TryGetProperty("TimeMode", out var mode) ? mode.GetInt32() : 0;
         _store = new LifetimeTrialStore(_api.GetDatabaseConnectionString);
         StartInitialization();
         _loaded = true;

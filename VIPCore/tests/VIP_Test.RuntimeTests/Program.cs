@@ -53,6 +53,19 @@ using (var f = new Fixture())
 Console.WriteLine("PASS manual refusal");
 if (args.Contains("--baseline")) return;
 
+Run("core config defaults, comments and explicit time mode", () =>
+{
+    foreach (var json in new[] { """{"ServerId":17}""", """{/* defaults */}""", """{"TimeMode":1}""" })
+    {
+        using var f = new Fixture(coreConfig: json);
+        f.Claim = (_, _) => Task.FromResult<TrialSession?>(Trial());
+        f.Command(f.Player());
+        f.Wait(() => f.Api.Grants.Count == 1);
+        var units = f.Api.Grants.Single().Seconds;
+        Check(json.Contains("TimeMode") ? units == 2 : units is > 110 and <= 120, "unexpected duration");
+    }
+});
+
 Run("disabled and manual-only configs", () =>
 {
     using (var f = new Fixture("""{"VipTestEnabled":false,"AutoGrantOnJoin":true}"""))
@@ -414,13 +427,13 @@ sealed class Fixture : IDisposable
     public Func<string, bool, Task<TrialSession?>> Claim = (_, _) => Task.FromResult<TrialSession?>(null);
 
     public Fixture(string config = """{"VipTestGroup":"VIP","AutoGrantOnJoin":true}""", bool hotReload = false,
-        Func<Task>? initialization = null)
+        Func<Task>? initialization = null, string? coreConfig = null)
     {
         Server.Drain();
         Server.TickedTime = 0;
         Utilities.Players.Clear();
         File.WriteAllText(Path.Combine(_root, "vip_test.json"), config);
-        File.WriteAllText(Path.Combine(_root, "vip_core.json"), """{"ServerId":0,"TimeMode":0}""");
+        File.WriteAllText(Path.Combine(_root, "vip_core.json"), coreConfig ?? """{"ServerId":0,"TimeMode":0}""");
         Api = new TestApi(_root);
         PluginCapability<IVipCoreApi>.Provider = Api;
         LifetimeTrialStore.Initialize = initialization ?? (() => Task.CompletedTask);
