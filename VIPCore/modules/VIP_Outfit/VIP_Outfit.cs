@@ -20,6 +20,7 @@ public class VipOutfit : BasePlugin
 
     private Outfit? _feature;
     private IVipCoreApi? _api;
+    private bool _unloaded;
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
 
     public override void Load(bool hotReload)
@@ -33,7 +34,7 @@ public class VipOutfit : BasePlugin
 
     private void Initialize()
     {
-        if (_api != null) return;
+        if (_unloaded || _api != null) return;
         _api = PluginCapability.Get();
         if (_api == null) return;
         _api.OnCoreReady += RegisterFeature;
@@ -50,6 +51,7 @@ public class VipOutfit : BasePlugin
 
     public override void Unload(bool hotReload)
     {
+        _unloaded = true;
         if (_api == null) return;
         _api.OnCoreReady -= RegisterFeature;
         if (_feature == null) return;
@@ -151,7 +153,7 @@ public class Outfit : VipFeatureBase
     public override string Feature => FeatureName;
 
     private readonly Dictionary<int, Prefs> _prefs = new();
-    private readonly List<CDynamicProp>?[] _worn = new List<CDynamicProp>?[MaxPlayers];
+    private readonly List<CHandle<CDynamicProp>>?[] _worn = new List<CHandle<CDynamicProp>>?[MaxPlayers];
     private readonly int[] _team = new int[MaxPlayers];
     private bool _stopped;
 
@@ -188,10 +190,15 @@ public class Outfit : VipFeatureBase
             _prefs.Remove(slot);
         });
 
-        // Module loaded on a live server: pick up VIPs already in game.
-        foreach (var player in Utilities.GetPlayers())
-            if (!player.IsBot && IsClientVip(player))
-                Apply(player);
+        // OnAllPluginsLoaded can precede game globals on a listen server.
+        // Wait until the feature has been registered before scanning existing players.
+        Server.NextWorldUpdate(() =>
+        {
+            if (_stopped) return;
+            foreach (var player in Utilities.GetPlayers())
+                if (!player.IsBot && IsClientVip(player))
+                    Apply(player);
+        });
     }
 
     /// <summary>Called on plugin unload; CounterStrikeSharp drops handlers and listeners itself.</summary>
@@ -419,7 +426,7 @@ public class Outfit : VipFeatureBase
         var categories = TryGetCategories(player);
         if (categories == null || pawn.AbsOrigin == null) return;
 
-        var worn = new List<CDynamicProp>();
+        var worn = new List<CHandle<CDynamicProp>>();
         foreach (var (category, entries) in categories)
         {
             var entry = Current(player, category, entries);
@@ -427,7 +434,7 @@ public class Outfit : VipFeatureBase
 
             var prop = Wear(pawn, entry.Model);
             if (prop != null)
-                worn.Add(prop);
+                worn.Add(new CHandle<CDynamicProp>(prop.EntityHandle.Raw));
         }
 
         if (worn.Count > 0)
@@ -464,8 +471,10 @@ public class Outfit : VipFeatureBase
         _worn[slot] = null;
         if (worn == null) return;
 
-        foreach (var prop in worn)
-            if (prop.IsValid && prop.DesignerName == "prop_dynamic_override")
+        // DispatchSpawn can normalize prop_dynamic_override to prop_dynamic.
+        // Resolve only the serial-numbered handles created by Wear, even after slot reuse.
+        foreach (var handle in worn)
+            if (handle.Value is { IsValid: true } prop)
                 prop.Remove();
     }
 
@@ -523,8 +532,8 @@ public class Outfit : VipFeatureBase
 
                 if (!hide) continue;
 
-                foreach (var prop in worn)
-                    if (prop.IsValid)
+                foreach (var handle in worn)
+                    if (handle.Value is { IsValid: true } prop)
                         info.TransmitEntities.Remove((int)prop.Index);
             }
         }

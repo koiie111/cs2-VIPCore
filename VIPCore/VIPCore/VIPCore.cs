@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes.Registration;
@@ -15,7 +15,7 @@ using static VipCoreApi.IVipCoreApi;
 
 namespace VIPCore;
 
-public class VipCore : BasePlugin
+public partial class VipCore : BasePlugin
 {
     private const int ClientSlotCount = 70;
 
@@ -61,6 +61,9 @@ public class VipCore : BasePlugin
 
         RegisterEventHandlers();
         SetupTimers();
+#if FOURILL_VIP
+        AttachMenu();
+#endif
 
         AddCommand("css_vip", "command that opens the VIP MENU", (player, _) => CreateMenu(player));
     }
@@ -230,9 +233,15 @@ public class VipCore : BasePlugin
                 }
 
                 VipApi.OnPlayerLoaded(player, user.group);
+#if FOURILL_VIP
+                if (FourIll.UI.Contracts.Ui.Host?.HandlesNotices == true) return;
+#endif
                 var timeRemaining = DateTimeOffset.FromUnixTimeSeconds(user.expires);
                 AddTimer(5.0f, () =>
                 {
+#if FOURILL_VIP
+                    if (FourIll.UI.Contracts.Ui.Host?.HandlesNotices == true) return;
+#endif
                     if (player.IsValid && player.AuthorizedSteamID?.SteamId64 == steamId.SteamId64)
                         PrintToChat(player, Localizer["vip.WelcomeToTheServer", user.name] + (user.expires == 0
                             ? string.Empty

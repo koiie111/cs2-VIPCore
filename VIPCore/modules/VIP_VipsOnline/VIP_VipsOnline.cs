@@ -10,7 +10,7 @@ using VipCoreApi;
 
 namespace VIP_VipsOnline;
 
-public class VIPVipsOnline : BasePlugin
+public partial class VIPVipsOnline : BasePlugin
 {
     public override string ModuleAuthor => "panda";
     public override string ModuleName => "[VIP] Vips Online";
@@ -23,6 +23,9 @@ public class VIPVipsOnline : BasePlugin
         _api = PluginCapability.Get();
         if (_api == null) return;
 
+#if FOURILL_VIP
+        AttachOnline();
+#endif
         AddCommand("css_vips", "List online VIP players", ListVipOnlinePlayers);
         AddCommand("css_vipsonline", "List online VIP players", ListVipOnlinePlayers);
     }

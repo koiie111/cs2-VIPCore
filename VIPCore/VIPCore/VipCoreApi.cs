@@ -411,6 +411,9 @@ public class VipCoreApi : IVipCoreApi, IVipFeatureAvailabilityApi, IVipConfigRel
 
     public IMenu CreateMenu(string title)
     {
+#if FOURILL_VIP
+        if (_vipCore.MenuFactory is { } factory) return factory(title);
+#endif
         return _vipCore.CoreConfig.UseCenterHtmlMenu ? new CenterHtmlMenu(title, _vipCore) : new ChatMenu(title);
     }
 

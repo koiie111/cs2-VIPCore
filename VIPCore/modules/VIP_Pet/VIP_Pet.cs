@@ -22,6 +22,7 @@ public class VipPet : BasePlugin
 
     private Pet? _feature;
     private IVipCoreApi? _api;
+    private bool _unloaded;
     private PluginCapability<IVipCoreApi> PluginCapability { get; } = new("vipcore:core");
 
     public override void Load(bool hotReload)
@@ -35,7 +36,7 @@ public class VipPet : BasePlugin
 
     private void Initialize()
     {
-        if (_api != null) return;
+        if (_unloaded || _api != null) return;
         _api = PluginCapability.Get();
         if (_api == null) return;
         _api.OnCoreReady += RegisterFeature;
@@ -52,6 +53,7 @@ public class VipPet : BasePlugin
 
     public override void Unload(bool hotReload)
     {
+        _unloaded = true;
         if (_api == null) return;
         _api.OnCoreReady -= RegisterFeature;
         if (_feature == null) return;
@@ -238,10 +240,15 @@ public class Pet : VipFeatureBase
             _prefs.Remove(slot);
         });
 
-        // Module loaded on a live server: pick up VIPs already in game.
-        foreach (var player in Utilities.GetPlayers())
-            if (!player.IsBot && IsClientVip(player))
-                Apply(player, true);
+        // OnAllPluginsLoaded can precede game globals on a listen server.
+        // Wait until the feature has been registered before scanning existing players.
+        Server.NextWorldUpdate(() =>
+        {
+            if (_stopped) return;
+            foreach (var player in Utilities.GetPlayers())
+                if (!player.IsBot && IsClientVip(player))
+                    Apply(player, true);
+        });
     }
 
     /// <summary>Called on plugin unload; CounterStrikeSharp drops handlers and listeners itself.</summary>

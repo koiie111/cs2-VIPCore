@@ -329,6 +329,8 @@ public class JoinMessage : VipFeatureBase
     private static readonly Dictionary<string, char> Colors = typeof(ChatColors)
         .GetFields(BindingFlags.Public | BindingFlags.Static)
         .Where(f => f.FieldType == typeof(char))
+        // CSS exposes DarkRed and Darkred as aliases for the same chat colour.
+        .DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
         .ToDictionary(f => f.Name.ToLowerInvariant(), f => (char)f.GetValue(null)!);
 
     /// <summary>Turns {red}-style tags into chat colour characters; unknown tags are left as they are.</summary>
@@ -366,6 +368,9 @@ public class JoinMessage : VipFeatureBase
 
             if (viewer.Slot == owner.Slot)
             {
+#if FOURILL_VIP
+                if (FourIll.UI.Contracts.Ui.Host?.HandlesNotices == true) continue;
+#endif
                 // Nobody is left to read their own leave message.
                 if (!leave) PrintToChat(viewer, message);
                 continue;

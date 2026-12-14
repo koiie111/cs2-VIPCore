@@ -32,9 +32,14 @@ public class VipKillIcon : BasePlugin
         if (_unloaded || _api == null || _feature != null) return;
         _feature = new KillIcon(this, _api);
         _api.RegisterFeature(_feature, FeatureType.Selectable);
-        foreach (var player in Utilities.GetPlayers())
-            if (player is { IsValid: true, IsBot: false } && _api.IsClientVip(player))
-                Server.ExecuteCommand($"css_reload_vip_player {player.SteamID}");
+        // A listen server can register features before its player slots exist.
+        Server.NextWorldUpdate(() =>
+        {
+            if (_unloaded || _api == null || _feature == null) return;
+            foreach (var player in Utilities.GetPlayers())
+                if (player is { IsValid: true, IsBot: false } && _api.IsClientVip(player))
+                    Server.ExecuteCommand($"css_reload_vip_player {player.SteamID}");
+        });
         Logger.LogInformation("KillIcon registered with player selection");
     }
     public override void Unload(bool hotReload)

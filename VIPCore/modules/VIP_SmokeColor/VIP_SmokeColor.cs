@@ -99,7 +99,7 @@ public class VipSmokeColor : BasePlugin
     }
 }
 
-internal sealed class SmokeColor : VipFeatureBase
+internal sealed partial class SmokeColor : VipFeatureBase
 {
     internal const string FeatureName = "SmokeColor";
     private const int GroupColor = -1;
