@@ -3,6 +3,7 @@ extern alias RealCss;
 using System.Globalization;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Utils;
 using VIP_BuyTeamWeapon;
 using VipCoreApi;
@@ -89,6 +90,7 @@ foreach (var (command, entity, _, price) in catalog)
     Check(Utilities.LastSchema == "CCSPlayerController.m_pInGameMoneyServices", "HUD sync");
 
     NoPurchase(price - 1, 1, "insufficient funds");
+    Check(player.Chat.Last() == "Недостаточно денег для покупки.", $"insufficient funds message: {scenario}");
     money.Account = price;
     Buy();
     Check(player.Given == 2 && money.Account == 0, $"{scenario}, exact funds");
@@ -263,9 +265,69 @@ foreach (var (locale, heading) in new[]
     Check(excluded.All(player => player.Chat.Count == 0), $"{locale} hint eligibility");
 }
 roundFeature.Stop();
-Console.WriteLine($"PASS: {checks} checks for command registration, purchases, spawn gating and localized round hints.");
+CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ru");
+var bindPlugin = new BasePlugin();
+var bindApi = new FakeApi();
+var bindFeature = new BuyTeamWeapon(bindPlugin, bindApi, false);
+var bindPlayer = new CCSPlayerController { Team = CsTeam.CounterTerrorist };
+var bindMoney = bindPlayer.InGameMoneyServices!;
+Utilities.GameRulesProxy = new() { GameRules = new() };
+CoreConfig.PublicChatTrigger = ["!"];
+bindApi.Spawn(bindPlayer);
+Server.Drain();
 
-namespace CounterStrikeSharp.API.Modules.Commands { public class CommandInfo {public void ReplyToCommand(string s){} } }
+void Say(string text, string? raw = null, bool dispatchNormally = false, bool publish = true, int argCount = 2)
+{
+    var say = new CommandInfo { ArgCount = argCount, ArgString = raw ?? text, Argument = text };
+    bindPlugin.SayPre(bindPlayer, say);
+    if (dispatchNormally)
+        bindPlugin.Commands["css_ak47"](bindPlayer, new() { CallingContext = CommandCallingContext.Chat });
+    if (publish)
+        bindPlugin.PlayerChat(bindPlayer, text, false);
+    bindPlugin.SayPost(bindPlayer, say);
+}
+
+Say("!ak47");
+Check(bindPlayer.Given == 1 && bindMoney.Account == 7300, "unquoted chat bind buys once");
+Say("!ak47", "\"!ak47\"", dispatchNormally: true);
+Check(bindPlayer.Given == 2 && bindMoney.Account == 4600, "quoted chat uses native dispatch once");
+Say("!ak47", dispatchNormally: true);
+Check(bindPlayer.Given == 3 && bindMoney.Account == 1900, "native dispatch on unquoted chat takes precedence");
+var messageCount = bindPlayer.Chat.Count;
+Say("!ak47");
+Check(bindPlayer.Given == 3 && bindMoney.Account == 1900 && bindPlayer.Chat.Count == messageCount + 1 &&
+    bindPlayer.Chat.Last() == "Недостаточно денег для покупки.", "unquoted buy gives one insufficient funds message");
+
+bindMoney.Account = 10000;
+Say("!ak47", publish: false);
+bindPlugin.PlayerChat(bindPlayer, "!ak47", false);
+Say("!ak47", "!ak47 extra", argCount: 3);
+Say("!not_a_weapon");
+Say("/ak47");
+Check(bindPlayer.Given == 3 && bindMoney.Account == 10000, "blocked chat, extra arguments, unknown and silent commands are ignored");
+
+CoreConfig.PublicChatTrigger = ["#"];
+Say("!ak47");
+Check(bindPlayer.Given == 3, "disabled public prefix is ignored");
+Say("#ak47");
+Check(bindPlayer.Given == 4 && bindMoney.Account == 7300, "configured public prefix works");
+bindFeature.Stop();
+
+Console.WriteLine($"PASS: {checks} checks for purchases, chat binds, spawn gating and localization.");
+
+namespace CounterStrikeSharp.API.Modules.Commands
+{
+    public enum CommandCallingContext { Console, Chat }
+    public class CommandInfo
+    {
+        public CommandCallingContext CallingContext { get; init; }
+        public string ArgString { get; init; } = "";
+        public string Argument { get; init; } = "";
+        public int ArgCount { get; init; }
+        public string GetArg(int index) => index == 1 ? Argument : "";
+        public void ReplyToCommand(string s) {}
+    }
+}
 namespace CounterStrikeSharp.API.Modules.Utils { public enum CsTeam{Spectator,Terrorist,CounterTerrorist} }
 namespace CounterStrikeSharp.API.Core.Capabilities { public class PluginCapability<T>(string name) {public static T? Provider { get; set; } public T? Get() => name == "vipcore:core" ? Provider : default;} }
 namespace CounterStrikeSharp.API.Core {
@@ -277,7 +339,12 @@ namespace CounterStrikeSharp.API.Core {
  public class CCSGameRules {public bool BuyTimeEnded {get;set;} public int TotalRoundsPlayed => 1; public bool GameRestart => false;}
  public class CCSGameRulesProxy {public bool IsValid {get;set;} = true; public CCSGameRules? GameRules {get;set;}}
  public class EventPlayerSpawn{public CCSPlayerController? Userid{get;set;}}
- public static class Listeners {public delegate void OnClientDisconnectPost(int slot); public delegate void OnMapStart(string map); public delegate void OnMapEnd();}
+ public static class CoreConfig
+ {
+     public static IEnumerable<string> PublicChatTrigger { get; set; } = ["!"];
+     public static IEnumerable<string> SilentChatTrigger => ["/"];
+ }
+ public static class Listeners {public delegate void OnPlayerChat(CCSPlayerController player, string message, bool teamChat); public delegate void OnClientDisconnectPost(int slot); public delegate void OnMapStart(string map); public delegate void OnMapEnd();}
  public class BasePlugin {
  public virtual string ModuleAuthor=>"";public virtual string ModuleName=>"";public virtual string ModuleVersion=>"";
  public virtual void Load(bool b){} public virtual void OnAllPluginsLoaded(bool b){} public virtual void Unload(bool b){}
@@ -285,6 +352,15 @@ namespace CounterStrikeSharp.API.Core {
  public Action<EventPlayerSpawn> Spawn=_=>{};
  public Action<EventRoundStart> RoundStart=_=>{};
  public Action<string> MapStart = _ => {};
+ public Action<CCSPlayerController, string, bool> PlayerChat = (_, _, _) => {};
+ public Action<CCSPlayerController, CommandInfo> SayPre = (_, _) => {};
+ public Action<CCSPlayerController, CommandInfo> SayPost = (_, _) => {};
+ public void AddCommandListener(string name, Func<CCSPlayerController?, CommandInfo, HookResult> listener, HookMode mode)
+ {
+     if (name != "say") return;
+     if (mode == HookMode.Pre) SayPre = (player, info) => listener(player, info);
+     else SayPost = (player, info) => listener(player, info);
+ }
  public JsonStringLocalizer Localizer = new(Path.Combine(AppContext.BaseDirectory, "lang"));
  public void AddCommand(string name,string desc,Action<CCSPlayerController?,CommandInfo> f)=>Commands[name]=f;
  public void RegisterEventHandler<T>(Func<T,GameEventInfo,HookResult> f,HookMode mode=HookMode.Post)
@@ -295,13 +371,14 @@ namespace CounterStrikeSharp.API.Core {
  public void RegisterListener<T>(T f) where T : Delegate
  {
      if (f is Listeners.OnMapStart listener) MapStart = map => listener(map);
+     if (f is Listeners.OnPlayerChat chatListener) PlayerChat = (player, message, teamChat) => chatListener(player, message, teamChat);
  }
  }
  public class Pawn {public IntPtr Handle=new(123); public bool InBuyZone=true;public bool IsValid=true;}
  public class PawnRef{public Pawn? Value=new();}
  public class Money {public int Account=10000;}
  public class CCSPlayerController {
- public bool IsValid=true,PawnIsAlive=true;public int Slot=1,Given; public CsTeam Team=CsTeam.Terrorist;
+ public bool IsValid=true,PawnIsAlive=true,IsBot,IsHLTV;public int Slot=1,Given; public CsTeam Team=CsTeam.Terrorist;
  public PawnRef PlayerPawn=new();public Money? InGameMoneyServices=new();
  public bool IsVip = true, HasFeature = true, FeatureEnabled = true, RejectWeapon;
  public string? LastWeapon;
