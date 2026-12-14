@@ -41,11 +41,42 @@ try
     Check(await Claim("paid", account: 2) == null &&
         await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM vipcore_test_sessions WHERE steamid='paid'") == 0,
         "paid VIP does not consume or overwrite trial");
+    await db.ExecuteAsync("INSERT INTO vip_users VALUES (3, 0, @active), (4, 0, @expired), (5, 1, 0)",
+        new { active = now + 1, expired = now - 1 });
+    Check(await Claim("paid-active", account: 3) == null, "active paid VIP blocks trial");
+    Check(await Claim("paid-expired", account: 4) != null, "expired paid VIP permits trial");
+    Check(await Claim("paid-other-server", account: 5) != null, "paid VIP is checked for the target server ID");
+
+    // Version 2.0.2 on server 33 reserved a session without writing a permanent marker.
+    await db.ExecuteAsync("INSERT INTO vipcore_test_sessions VALUES ('server33', @expiry, 'VIP')",
+        new { expiry = now + 40 });
+    var migrated = await Claim("server33", true, now + 10);
+    Check(migrated is { VipGroup: "VIP" } && migrated.Expires == now + 40 &&
+        await db.ExecuteScalarAsync<long>("SELECT end_time FROM vipcore_test WHERE steamid='server33'") == long.MaxValue,
+        "server 33 session keeps its group and expiry and receives the permanent marker");
+
+    var competing = await Task.WhenAll(Enumerable.Range(0, 20).Select(i =>
+        (i % 2 == 0 ? store : restarted).GetOrClaimAsync("two-stores", false, 3600, "VIP", 1, 0, now + i)));
+    Check(competing.All(s => s is not null) && competing.Select(s => s?.Expires).Distinct().Count() == 1,
+        "separate module instances share one lifetime expiry");
+
+    using (var canceled = new CancellationTokenSource())
+    {
+        canceled.Cancel();
+        var observed = false;
+        try { await store.GetOrClaimAsync("unloaded", false, 3600, "VIP", 1, 0, now, canceled.Token); }
+        catch (OperationCanceledException) { observed = true; }
+        Check(observed && await db.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM vipcore_test_sessions WHERE steamid='unloaded'") == 0, "unloaded request canceled before storage");
+    }
+
     await db.ExecuteAsync("DROP TABLE vipcore_test_sessions");
     var failedClosed = false;
     try { await Claim("failure"); }
     catch (MySqlException) { failedClosed = true; }
     Check(failedClosed, "database failure propagates instead of granting");
+    await store.InitializeAsync();
+    Check(await Claim("failure") != null, "retry succeeds after storage recovery");
 }
 finally { await db.ExecuteAsync("DROP TABLE IF EXISTS vipcore_test_sessions, vipcore_test, vip_users"); }
 static void Check(bool condition, string name)
