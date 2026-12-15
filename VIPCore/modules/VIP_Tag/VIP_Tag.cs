@@ -435,7 +435,7 @@ public class Tag : VipFeatureBase
 
 
 /// <summary>Optional premium palette; the separate Tag toggle remains available.</summary>
-public class TagColor : VipFeatureBase
+public partial class TagColor : VipFeatureBase
 {
     private readonly string _cookieKey;
     private readonly string _title;

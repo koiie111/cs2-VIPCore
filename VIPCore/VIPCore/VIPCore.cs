@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes.Registration;
@@ -16,7 +16,7 @@ using CssTimer = CounterStrikeSharp.API.Modules.Timers.Timer;
 
 namespace VIPCore;
 
-public class VipCore : BasePlugin
+public partial class VipCore : BasePlugin
 {
     private const int ClientSlotCount = 70;
 
@@ -69,11 +69,18 @@ public class VipCore : BasePlugin
 
         RegisterEventHandlers();
         SetupTimers();
+#if FOURILL_VIP
+        AttachMenu();
+#endif
 
         AddCommand("css_vip", "command that opens the VIP MENU", (player, _) => CreateMenu(player));
     }
 
+#if FOURILL_VIP
+    partial void UnloadVipRuntime()
+#else
     public override void Unload(bool hotReload)
+#endif
     {
         _unloaded = true;
         CancelOneShots();
@@ -382,9 +389,15 @@ public class VipCore : BasePlugin
 
                 ApplyStoredVip(player, operation, user);
                 if (!IsClientVip[slot] || !IsCurrentOperation(operation)) return;
+#if FOURILL_VIP
+                if (FourIll.UI.Contracts.Ui.Host?.HandlesNotices == true) return;
+#endif
                 var timeRemaining = DateTimeOffset.FromUnixTimeSeconds(user.expires);
                 ScheduleOneShot(5.0f, slot, mapScoped: false, () =>
                 {
+#if FOURILL_VIP
+                    if (FourIll.UI.Contracts.Ui.Host?.HandlesNotices == true) return;
+#endif
                     if (ResolveOperation(operation) is { } current)
                         PrintToChat(current, Localizer["vip.WelcomeToTheServer", user.name] + (user.expires == 0
                             ? string.Empty
