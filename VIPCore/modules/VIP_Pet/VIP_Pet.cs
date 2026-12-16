@@ -17,7 +17,7 @@ public class VipPet : BasePlugin
 {
     public override string ModuleAuthor => "ByDexterTR (original), ported for cs2-VIPCore";
     public override string ModuleName => "[VIP] Pet";
-    public override string ModuleVersion => "1.0.0";
+    public override string ModuleVersion => "1.0.1";
     public override string ModuleDescription => "Selectable companion pet that follows VIP players";
 
     private Pet? _feature;
@@ -206,18 +206,26 @@ public class Pet : VipFeatureBase
     private readonly Vector _draw = new();
     private readonly QAngle _angle = new();
     private readonly Vector _zero = new();
+    private readonly Listeners.OnTick _tick;
+    private readonly Listeners.CheckTransmit _transmit;
+    private ulong _activeSlots;
+    private int _mapGeneration;
+    private bool _listening;
+    private bool _idleQueued;
     private bool _stopped;
 
     public Pet(BasePlugin plugin, IVipCoreApi api) : base(api)
     {
         _plugin = plugin;
+        _tick = OnTick;
+        _transmit = OnCheckTransmit;
 
         plugin.RegisterEventHandler<EventPlayerSpawn>((ev, _) =>
         {
             var player = ev.Userid;
             if (player is not { IsValid: true }) return HookResult.Continue;
             Remove(player.Slot);
-            Server.NextFrame(() => Apply(player, false));
+            if (!player.IsBot) ScheduleApply(player, false);
             return HookResult.Continue;
         });
         plugin.RegisterEventHandler<EventPlayerDeath>((ev, _) =>
@@ -231,9 +239,8 @@ public class Pet : VipFeatureBase
             Remove(ev.Userid?.Slot ?? -1);
             return HookResult.Continue;
         });
-        plugin.RegisterListener<Listeners.CheckTransmit>(OnCheckTransmit);
-        plugin.RegisterListener<Listeners.OnTick>(OnTick);
-        plugin.RegisterListener<Listeners.OnMapStart>(_ => Array.Clear(_pets));
+        plugin.RegisterListener<Listeners.OnMapStart>(ResetMap);
+        plugin.RegisterListener<Listeners.OnMapEnd>(ResetMap);
         plugin.RegisterListener<Listeners.OnClientDisconnectPost>(slot =>
         {
             Remove(slot);
@@ -255,6 +262,7 @@ public class Pet : VipFeatureBase
     public void Stop()
     {
         _stopped = true;
+        StopTracking();
         RemoveAll();
         _prefs.Clear();
     }
@@ -481,6 +489,69 @@ public class Pet : VipFeatureBase
     private static bool IsAlive(CCSPlayerController player) =>
         player.PlayerPawn.Value is { IsValid: true } pawn && pawn.LifeState == (byte)LifeState_t.LIFE_ALIVE;
 
+    private void ResetMap(string map) => ResetMap();
+
+    private void ResetMap()
+    {
+        _mapGeneration++;
+        _idleQueued = false;
+        StopTracking();
+        _activeSlots = 0;
+        Array.Clear(_pets);
+    }
+
+    private void ScheduleApply(CCSPlayerController player, bool instant)
+    {
+        var slot = player.Slot;
+        var handle = player.EntityHandle.Raw;
+        var map = _mapGeneration;
+        Server.NextFrame(() =>
+        {
+            if (_stopped || map != _mapGeneration) return;
+            var current = Utilities.GetPlayerFromSlot(slot);
+            if (current is { IsValid: true } && current.EntityHandle.Raw == handle)
+                Apply(current, instant);
+        });
+    }
+
+    private void StartTracking()
+    {
+        if (_listening) return;
+        _plugin.RegisterListener(_transmit);
+        try { _plugin.RegisterListener(_tick); }
+        catch
+        {
+            _plugin.RemoveListener(_transmit);
+            throw;
+        }
+        _listening = true;
+    }
+
+    private void StopTracking()
+    {
+        if (!_listening) return;
+        _plugin.RemoveListener(_tick);
+        _plugin.RemoveListener(_transmit);
+        _listening = false;
+    }
+
+    // Never unregister the tick delegate inside its own dispatch. A replacement
+    // created before the next update keeps the existing listeners.
+    private void Detach(int slot)
+    {
+        _pets[slot] = null;
+        _activeSlots &= ~(1UL << slot);
+        if (_activeSlots != 0 || _idleQueued || !_listening || _stopped) return;
+        _idleQueued = true;
+        var map = _mapGeneration;
+        Server.NextWorldUpdate(() =>
+        {
+            if (_stopped || map != _mapGeneration) return;
+            _idleQueued = false;
+            if (_activeSlots == 0) StopTracking();
+        });
+    }
+
     private void RemoveAll()
     {
         for (var slot = 0; slot < MaxPlayers; slot++)
@@ -492,9 +563,10 @@ public class Pet : VipFeatureBase
         if (slot < 0 || slot >= MaxPlayers) return;
 
         var pet = _pets[slot];
-        _pets[slot] = null;
+        if (pet == null) return;
+        Detach(slot);
 
-        if (pet is { Prop.IsValid: true })
+        if (pet.Prop.IsValid)
             pet.Prop.Remove();
     }
 
@@ -584,11 +656,19 @@ public class Pet : VipFeatureBase
             Owner = new Vector3(origin.X, origin.Y, origin.Z),
             LastTime = Server.CurrentTime
         };
-        _pets[player.Slot] = pet;
+        var slot = player.Slot;
+        try { StartTracking(); }
+        catch
+        {
+            if (prop.IsValid) prop.Remove();
+            throw;
+        }
+        _pets[slot] = pet;
+        _activeSlots |= 1UL << slot;
 
         Server.NextWorldUpdate(() =>
         {
-            if (!prop.IsValid) return;
+            if (_stopped || !ReferenceEquals(_pets[slot], pet) || !prop.IsValid) return;
 
             if (Math.Abs(scale - 1f) > 0.01f)
             {
@@ -606,7 +686,7 @@ public class Pet : VipFeatureBase
             if (intro && def.Animations.Idle.Length > 0)
                 _plugin.AddTimer(1.1f, () =>
                 {
-                    if (prop.IsValid && !pet.Dying)
+                    if (!_stopped && ReferenceEquals(_pets[slot], pet) && prop.IsValid && !pet.Dying)
                         prop.AcceptInput("SetAnimation", value: def.Animations.Idle);
                 });
         });
@@ -614,12 +694,13 @@ public class Pet : VipFeatureBase
 
     private void OnTick()
     {
-        if (_stopped) return;
+        if (_stopped || _activeSlots == 0) return;
 
         float now = Server.CurrentTime;
 
-        for (var slot = 0; slot < MaxPlayers; slot++)
+        for (var slots = _activeSlots; slots != 0; slots &= slots - 1)
         {
+            var slot = BitOperations.TrailingZeroCount(slots);
             var pet = _pets[slot];
             if (pet == null) continue;
 
@@ -633,9 +714,9 @@ public class Pet : VipFeatureBase
             if (!pet.Prop.IsValid)
             {
                 // Round restarts wipe map entities: bring the pet back for a living owner.
-                _pets[slot] = null;
+                Detach(slot);
                 if (!pet.Dying && IsAlive(owner))
-                    Server.NextFrame(() => Apply(owner, true));
+                    ScheduleApply(owner, true);
                 continue;
             }
 
@@ -730,37 +811,38 @@ public class Pet : VipFeatureBase
     /// <summary>Strips pets from each viewer's snapshot according to both visibility settings.</summary>
     private void OnCheckTransmit(CCheckTransmitInfoList infoList)
     {
-        if (_stopped) return;
+        if (_stopped || _activeSlots == 0) return;
 
-        var any = false;
-        foreach (var pet in _pets)
-            if (pet != null) { any = true; break; }
-        if (!any) return;
-
-        Array.Clear(_team);
-        foreach (var player in Utilities.GetPlayers())
-            if (player.Slot < MaxPlayers)
-                _team[player.Slot] = player.TeamNum;
+        for (var slots = _activeSlots; slots != 0; slots &= slots - 1)
+        {
+            var slot = BitOperations.TrailingZeroCount(slots);
+            var player = Utilities.GetPlayerFromSlot(slot);
+            _team[slot] = player is { IsValid: true } && player.UserId == _pets[slot]?.UserId
+                ? player.TeamNum : 0;
+        }
 
         foreach (var (info, viewer) in infoList)
         {
             if (viewer is not { IsValid: true } || viewer.Slot >= MaxPlayers) continue;
 
-            var viewerPrefs = _prefs.GetValueOrDefault(viewer.Slot);
-            for (var owner = 0; owner < MaxPlayers; owner++)
+            var viewerSlot = viewer.Slot;
+            var viewerTeam = viewer.TeamNum;
+            var viewerPrefs = _prefs.GetValueOrDefault(viewerSlot);
+            for (var slots = _activeSlots; slots != 0; slots &= slots - 1)
             {
+                var owner = BitOperations.TrailingZeroCount(slots);
                 var pet = _pets[owner];
                 if (pet == null || !pet.Prop.IsValid) continue;
 
                 var ownerPrefs = _prefs.GetValueOrDefault(owner);
-                if (owner == viewer.Slot)
+                if (owner == viewerSlot)
                 {
                     if (ownerPrefs is { SeeOwn: false })
                         info.TransmitEntities.Remove((int)pet.Prop.Index);
                     continue;
                 }
 
-                var sameTeam = _team[owner] > 1 && _team[owner] == _team[viewer.Slot];
+                var sameTeam = _team[owner] > 1 && _team[owner] == viewerTeam;
 
                 var ownerAllows = ownerPrefs?.Mine switch
                 {
