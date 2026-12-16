@@ -325,6 +325,18 @@ static void VerifyLifecycle(bool notifications)
         api.Cookies[replacement.SteamID] = """{"p":"Aura","h":1e100}""";
         api.LoadPlayer(replacement, "premium");
         Check(Particle().Origin?.Z == 40, "An overflowing saved height falls back to the configured height");
+        const string sparks = """[{"name":"Sparks","particle":"particles/ambient_fx/ambient_sparks.vpcf","offset":15}]""";
+        const string glow = "particles/ambient_fx/ambient_sparks_glow.vpcf";
+        plugin.Invoke<Listeners.OnMapEnd>(listener => listener());
+        api.Entries["premium"] = sparks;
+        var manifest = StartMap(plugin, directory.FullName, sparks);
+        Check(manifest.Resources.Single() == glow, "Precache replaces the empty sparks system");
+        api.Cookies[replacement.SteamID] = """{"p":"Sparks","s":true}""";
+        api.LoadPlayer(replacement, "premium");
+        plugin.Fire(new EventPlayerSpawn(replacement));
+        Server.Advance();
+        Check(Particle().EffectName == glow, "Saved sparks selection uses the precached replacement");
+
         plugin.Fire(new EventPlayerSpawn(replacement));
         plugin.Unload(hotReload: true);
         Server.Advance();
@@ -353,7 +365,7 @@ static CCSPlayerController Join(int slot, ulong steamId, int team, uint handle, 
     return player;
 }
 
-static void StartMap(BasePlugin plugin, string directory, string entries)
+static ResourceManifest StartMap(BasePlugin plugin, string directory, string entries)
 {
     File.WriteAllText(Path.Combine(directory, "vip.json"),
         """{"Groups":{"premium":{"Values":{"PlayerParticle":""" + entries + "}}}}");
@@ -361,6 +373,7 @@ static void StartMap(BasePlugin plugin, string directory, string entries)
     plugin.Invoke<Listeners.OnServerPrecacheResources>(listener => listener(manifest));
     plugin.Invoke<Listeners.OnMapStart>(listener => listener("test"));
     Check(manifest.Resources.Count == 1, "Resource added to the map manifest");
+    return manifest;
 }
 
 static IEnumerable<CParticleSystem> Particles() => CEntityInstance.Entities.Values.OfType<CParticleSystem>();

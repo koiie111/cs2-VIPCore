@@ -19,7 +19,7 @@ public class VipPlayerParticle : BasePlugin
 {
     public override string ModuleAuthor => "ByDexterTR (original), ported for cs2-VIPCore";
     public override string ModuleName => "[VIP] Player Particle";
-    public override string ModuleVersion => "1.0.5";
+    public override string ModuleVersion => "1.0.6";
     public override string ModuleDescription => "Attaches a selectable particle effect to VIP players";
 
     private PlayerParticle? _feature;
@@ -117,7 +117,7 @@ public class VipPlayerParticle : BasePlugin
                     if (entry.ValueKind == JsonValueKind.Object &&
                         entry.TryGetProperty("particle", out var file) && file.ValueKind == JsonValueKind.String &&
                         file.GetString() is { Length: > 0 } name)
-                        files.Add(name);
+                        files.Add(PlayerParticleEntry.ResolveResource(name));
             }
 
             foreach (var file in files)
@@ -137,6 +137,10 @@ public class PlayerParticleEntry
 
     /// <summary>Particle file (.vpcf).</summary>
     [JsonPropertyName("particle")] public string Particle { get; set; } = "";
+
+    // CS2 ships the original sparks system with zero particles. The glow variant has no sound renderer.
+    internal static string ResolveResource(string path) =>
+        path == "particles/ambient_fx/ambient_sparks.vpcf" ? "particles/ambient_fx/ambient_sparks_glow.vpcf" : path;
 
     /// <summary>Height above the player's feet. Players can override it in the menu.</summary>
     [JsonPropertyName("offset")] public float Offset { get; set; } = 15f;
@@ -648,7 +652,14 @@ public class PlayerParticle : VipFeatureBase
     {
         var slot = player.Slot;
         var precached = _getPrecached();
-        if (_roundEnded || entry == null || precached == null || !precached.Contains(entry.Particle))
+        if (_roundEnded || entry == null || precached == null)
+        {
+            Remove(slot);
+            return;
+        }
+
+        var resource = PlayerParticleEntry.ResolveResource(entry.Particle);
+        if (!precached.Contains(resource))
         {
             Remove(slot);
             return;
@@ -663,7 +674,7 @@ public class PlayerParticle : VipFeatureBase
 
         var height = prefs.Height ?? entry.Offset;
         var pawnHandle = pawn.EntityHandle.Raw;
-        if (_active[slot] is { } active && active.Pawn == pawnHandle && active.Resource == entry.Particle &&
+        if (_active[slot] is { } active && active.Pawn == pawnHandle && active.Resource == resource &&
             active.Height == height)
             return;
 
@@ -678,7 +689,7 @@ public class PlayerParticle : VipFeatureBase
         var particle = Utilities.CreateEntityByName<CParticleSystem>("info_particle_system");
         if (particle == null || !particle.IsValid) return;
 
-        particle.EffectName = entry.Particle;
+        particle.EffectName = resource;
         particle.StartActive = true;
         particle.Teleport(new Vector(origin.X, origin.Y, origin.Z + height), new QAngle(), new Vector());
         particle.DispatchSpawn();
@@ -688,7 +699,7 @@ public class PlayerParticle : VipFeatureBase
         if (!particle.IsValid) return;
 
         var handle = particle.EntityHandle;
-        _active[slot] = new ActiveParticle(handle.Raw, pawnHandle, entry.Particle, height);
+        _active[slot] = new ActiveParticle(handle.Raw, pawnHandle, resource, height);
         _particleOwners.Add(handle.Raw, slot);
         if (!_deletionRegistered)
         {
