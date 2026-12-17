@@ -40,8 +40,9 @@ try
     void Select() => api.Registered!.OnSelectItem(player, IVipCoreApi.FeatureState.Enabled);
     void Expect(params string[] keys)
     {
-        Check(api.Messages.SequenceEqual(keys), $"Expected [{string.Join(", ", keys)}], got [{string.Join(", ", api.Messages)}]");
-        api.Messages.Clear();
+        Check(api.Messages.Count == 0, "Respawn must bypass VIP notifications");
+        Check(CCSPlayerController.Chat.SequenceEqual(keys.Select(k => "vip.Prefix " + k)), $"Expected [{string.Join(", ", keys)}], got [{string.Join(", ", CCSPlayerController.Chat)}]");
+        CCSPlayerController.Chat.Clear();
     }
 
     Command(null);
