@@ -15,6 +15,8 @@ namespace CounterStrikeSharp.API.Core
 {
     public sealed class CCSPlayerController
     {
+        public static List<string> Chat = [];
+        public void PrintToChat(string text) => Chat.Add(text);
         public bool IsValid = true;
         public nint Handle;
         public (uint Raw, int Slot) EntityHandle;

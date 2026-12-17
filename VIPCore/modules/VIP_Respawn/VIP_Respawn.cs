@@ -15,7 +15,7 @@ public class VipRespawn : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] Respawn";
-    public override string ModuleVersion => "1.0.3";
+    public override string ModuleVersion => "1.0.4";
 
     private readonly PluginCapability<IVipCoreApi> _capability = new("vipcore:core");
     private Respawn? _respawn;
@@ -116,17 +116,17 @@ public class Respawn : VipFeatureBase
         var used = usage?.Round == round ? usage.Used : 0;
         if (used >= GetFeatureValue<int>(player))
         {
-            PrintToChat(player, GetTranslatedText("respawn.Limit"));
+            player.PrintToChat(GetTranslatedText("vip.Prefix") + " " + GetTranslatedText("respawn.Limit"));
             return;
         }
         if (player.Team is CsTeam.None or CsTeam.Spectator)
         {
-            PrintToChat(player, GetTranslatedText("respawn.InTeam"));
+            player.PrintToChat(GetTranslatedText("vip.Prefix") + " " + GetTranslatedText("respawn.InTeam"));
             return;
         }
         if (player.PawnIsAlive)
         {
-            PrintToChat(player, GetTranslatedText("respawn.IsAlive"));
+            player.PrintToChat(GetTranslatedText("vip.Prefix") + " " + GetTranslatedText("respawn.IsAlive"));
             return;
         }
         if (player.PlayerPawn.Value is not { IsValid: true } pawn) return;
@@ -152,7 +152,7 @@ public class Respawn : VipFeatureBase
         {
             usage.InProgress = false;
         }
-        PrintToChat(player, GetTranslatedText("respawn.Success"));
+        if (player.IsValid) player.PrintToChat(GetTranslatedText("vip.Prefix") + " " + GetTranslatedText("respawn.Success"));
     }
 
     private void InvokeRespawn(nint controller)
