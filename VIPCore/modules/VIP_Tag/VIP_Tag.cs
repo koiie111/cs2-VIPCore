@@ -18,7 +18,7 @@ public class VIPTag : BasePlugin
 {
     public override string ModuleAuthor => "Toil";
     public override string ModuleName => "[VIP] Tag";
-    public override string ModuleVersion => "1.3.3-4ill";
+    public override string ModuleVersion => "1.3.4-4ill";
 
     private IVipCoreApi? _api;
     private Tag? _tag;
@@ -325,7 +325,7 @@ public class Tag : VipFeatureBase
 
         if (VipChatDomains.ContainsBlockedDomain(message))
         {
-            player.PrintToChat($" {ChatColors.Red}[VIP] {ChatColors.Default}В VIP-чате разрешены ссылки на 4ill.ru и его поддомены.");
+            player.PrintToChat($" {ChatColors.Red}[VIP] {ChatColors.Default}Эта ссылка не входит в список разрешённых в VIP-чате.");
             return HookResult.Handled;
         }
 

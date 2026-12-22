@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <!-- Release identity lets live servers load the update when their loader retains the old assembly. -->
-    <AssemblyName>VIP_Tag_4ill_1_3_3</AssemblyName>
+    <AssemblyName>VIP_Tag_4ill_1_3_4</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>

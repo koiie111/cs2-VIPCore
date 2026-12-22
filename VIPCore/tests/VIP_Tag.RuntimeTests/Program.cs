@@ -99,7 +99,9 @@ try
         {
             foreach (string message in new[] {
                 "alexander.kaplin", "site . ru", "https://4ill.ru/shop",
-                "https://www.4ill.ru", "go PANEL.4ILL.RU/path", "example.com123" })
+                "https://www.4ill.ru", "go PANEL.4ILL.RU/path", "example.com123",
+                "https://store.steampowered.com/app/730", "https://steamcommunity.com/id/test",
+                "t.me/4ill", "discord.gg/test", "https://vk.com/4ill", "youtu.be/example" })
             {
                 Server.Broadcast = player.Chat = peer.Chat = null;
                 Check(Say(team, new(message)) == HookResult.Handled
@@ -109,12 +111,13 @@ try
 
             foreach (string message in new[] {
                 "site.ru", "пример.рф", "xn--e1afmkfd.xn--p1ai", "site.ru now",
-                "4ill.ru.site.ru", "fake4ill.ru", "4ill.ru and site.ru" })
+                "4ill.ru.site.ru", "fake4ill.ru", "4ill.ru and site.ru",
+                "steamcommunity.com.site.ru", "fakesteamcommunity.com", "t.me/4ill and site.ru" })
             {
                 Server.Broadcast = player.Chat = peer.Chat = null;
                 Check(Say(team, new(message)) == HookResult.Handled
                     && Server.Broadcast == null && peer.Chat == null
-                    && player.Chat?.Contains("В VIP-чате разрешены ссылки", StringComparison.Ordinal) == true,
+                    && player.Chat?.Contains("Эта ссылка не входит в список разрешённых", StringComparison.Ordinal) == true,
                     $"blocked VIP chat ({team}): {message}");
             }
         }
