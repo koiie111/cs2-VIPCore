@@ -12,6 +12,31 @@ internal static class VipChatDomains
     private static readonly IdnMapping Idn = new() { UseStd3AsciiRules = true };
     private static readonly Lazy<HashSet<string>> RootZones = new(LoadRootZones);
 
+    // Keep this service allowlist synchronized with the other 4ill chat filter.
+    private static readonly HashSet<string> AllowedServices = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "4ill.ru",
+        "discord.com", "discord.gg",
+        "t.me", "telegram.me", "telegram.org",
+        "vk.com", "vk.ru", "vkvideo.ru", "ok.ru",
+        "steamcommunity.com", "steampowered.com", "steam.tv", "s.team",
+        "youtube.com", "youtu.be", "twitch.tv", "rutube.ru",
+        "reddit.com", "redd.it", "x.com", "twitter.com",
+        "instagram.com", "tiktok.com", "facebook.com", "fb.com", "threads.net"
+    };
+
+    private static bool IsAllowedService(string host)
+    {
+        while (true)
+        {
+            if (AllowedServices.Contains(host)) return true;
+
+            int dot = host.IndexOf('.');
+            if (dot < 0) return false;
+            host = host[(dot + 1)..];
+        }
+    }
+
     internal static bool ContainsBlockedDomain(string message)
     {
         if (!message.Contains('.')) return false;
@@ -22,8 +47,7 @@ internal static class VipChatDomains
             try { host = Idn.GetAscii(match.Groups["host"].Value); }
             catch (ArgumentException) { continue; }
 
-            if (host.Equals("4ill.ru", StringComparison.OrdinalIgnoreCase) ||
-                host.EndsWith(".4ill.ru", StringComparison.OrdinalIgnoreCase))
+            if (IsAllowedService(host))
                 continue;
 
             if (RootZones.Value.Contains(host[(host.LastIndexOf('.') + 1)..]))
