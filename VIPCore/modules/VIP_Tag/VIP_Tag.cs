@@ -18,7 +18,7 @@ public class VIPTag : BasePlugin
 {
     public override string ModuleAuthor => "Toil";
     public override string ModuleName => "[VIP] Tag";
-    public override string ModuleVersion => "1.3.2-4ill";
+    public override string ModuleVersion => "1.3.3-4ill";
 
     private IVipCoreApi? _api;
     private Tag? _tag;
@@ -322,6 +322,12 @@ public class Tag : VipFeatureBase
         var tag = group?.GetTag(player);
         if (tag == null || string.IsNullOrEmpty(tag.Value.ChatTag))
             return HookResult.Continue;
+
+        if (VipChatDomains.ContainsBlockedDomain(message))
+        {
+            player.PrintToChat($" {ChatColors.Red}[VIP] {ChatColors.Default}В VIP-чате разрешены ссылки на 4ill.ru и его поддомены.");
+            return HookResult.Handled;
+        }
 
         var team = player.Team;
         var selected = ReadColor(player, group!, "TagColor", "4ill_tag_color");

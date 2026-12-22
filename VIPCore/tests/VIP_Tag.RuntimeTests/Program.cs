@@ -93,6 +93,33 @@ try
     Check(Say(true) == HookResult.Handled && player.Chat == expected && peer.Chat == expected && opponent.Chat == null,
         "exact team recipients");
     if (!baseline) Check(player.TeamReads - before == 1, "single sender team read");
+    if (!baseline && !benchmark)
+    {
+        foreach (bool team in new[] { false, true })
+        {
+            foreach (string message in new[] {
+                "alexander.kaplin", "site . ru", "https://4ill.ru/shop",
+                "https://www.4ill.ru", "go PANEL.4ILL.RU/path", "example.com123" })
+            {
+                Server.Broadcast = player.Chat = peer.Chat = null;
+                Check(Say(team, new(message)) == HookResult.Handled
+                    && (team ? peer.Chat : Server.Broadcast)?.EndsWith(message, StringComparison.Ordinal) == true,
+                    $"allowed VIP chat ({team}): {message}");
+            }
+
+            foreach (string message in new[] {
+                "site.ru", "пример.рф", "xn--e1afmkfd.xn--p1ai", "site.ru now",
+                "4ill.ru.site.ru", "fake4ill.ru", "4ill.ru and site.ru" })
+            {
+                Server.Broadcast = player.Chat = peer.Chat = null;
+                Check(Say(team, new(message)) == HookResult.Handled
+                    && Server.Broadcast == null && peer.Chat == null
+                    && player.Chat?.Contains("В VIP-чате разрешены ссылки", StringComparison.Ordinal) == true,
+                    $"blocked VIP chat ({team}): {message}");
+            }
+        }
+    }
+
     peer.Connected = PlayerConnectedState.Disconnected;
     peer.Chat = null;
     Check(Say(true) == HookResult.Handled && peer.Chat == null, "disconnected peer");

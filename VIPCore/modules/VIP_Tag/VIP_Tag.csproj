@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <!-- Release identity lets live servers load the update when their loader retains the old assembly. -->
-    <AssemblyName>VIP_Tag_4ill_1_3_2</AssemblyName>
+    <AssemblyName>VIP_Tag_4ill_1_3_3</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -22,6 +22,9 @@
       <HintPath>3rd_party\CS2-SimpleAdminApi.dll</HintPath>
       <Private>False</Private>
     </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="IanaRootZones.txt" LogicalName="IanaRootZones.txt" />
   </ItemGroup>
   <Target Name="CopyMySqlConnector" AfterTargets="Build">
     <Copy SourceFiles="$(PkgMySqlConnector)/lib/$(TargetFramework)/MySqlConnector.dll" DestinationFolder="$(OutDir)" />
