@@ -12,7 +12,7 @@ public class VipBuyTeamWeapon : BasePlugin
 {
     public override string ModuleAuthor => "thesamefabius";
     public override string ModuleName => "[VIP] BuyTeamWeapon";
-    public override string ModuleVersion => "1.0.7";
+    public override string ModuleVersion => "1.0.8";
 
     private BuyTeamWeapon? _buyTeamWeapon;
     private IVipCoreApi? _api;
@@ -218,7 +218,7 @@ public class BuyTeamWeapon : VipFeatureBase
             var hint = team == CsTeam.Terrorist
                 ? (terroristHint ??= _plugin.Localizer["buyteamweapon.round_start", CounterTerroristCommands])
                 : (counterTerroristHint ??= _plugin.Localizer["buyteamweapon.round_start", TerroristCommands]);
-            PrintToChat(player, hint);
+            player.PrintToChat(GetTranslatedText("vip.Prefix") + " " + hint);
         }
 
         return HookResult.Continue;
