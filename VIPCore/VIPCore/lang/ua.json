@@ -1,6 +1,7 @@
 {
   "menu.Title": "[{blue}VIP Меню - {0}{default}]",
   "vip.Prefix": "[{blue} VIP{default} ]",
+  "vip.MenuUnavailable": "Меню VIP тимчасово недоступне. Спробуйте ще раз.",
   "vip.WelcomeToTheServer": "Вітаємо, {blue}{0}{default}! Ви є VIP-гравцем.",
   "vip.Expires": "Ваш {blue}{0}{default} статус закінчується {blue}{1}",
   "vip.Expired": "Ваш {blue}{0}{default} статус закінчився.",

@@ -21,6 +21,8 @@
 | **`css_vip_deleteuser <steamid or accountid>`** | Allows you to delete a player by SteamID identifier **(for server console only)** |
 | **`css_vip`** or **`!vip`** | Opens the VIP menu |
 
+For FourIll.UI servers, build VIPCore with `FOURILL_VIP` via `Vip/Owner.targets` and the matching `FourIll.UI.Contracts.dll`. Both the chat shortcut and `css_vip` open the VIP page in FourIll.UI. If the UI is unavailable, the command reports it in chat. The standalone build uses the built-in menu.
+
 ## Configs
 Located in the folder `addons/counterstrikesharp/configs/plugins/VIPCore`
 
