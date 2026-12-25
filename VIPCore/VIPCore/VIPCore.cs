@@ -73,7 +73,7 @@ public partial class VipCore : BasePlugin
         AttachMenu();
 #endif
 
-        AddCommand("css_vip", "command that opens the VIP MENU", (player, _) => CreateMenu(player));
+        AddCommand("css_vip", "command that opens the VIP MENU", (player, _) => OpenVipMenu(player));
     }
 
 #if FOURILL_VIP
@@ -677,7 +677,17 @@ public partial class VipCore : BasePlugin
             ReplyToCommand(controller, line);
     }
 
-    private void CreateMenu(CCSPlayerController? player)
+#if FOURILL_VIP
+    private void OpenVipMenu(CCSPlayerController? player)
+    {
+        if (player is not { IsValid: true, IsBot: false }) return;
+
+        // Use the same entry point as FourIll.UI's !vip shortcut, including for non-VIP players.
+        if (FourIll.UI.Contracts.Ui.Host?.Open(player.SteamID, "vipControls") != true)
+            PrintToChat(player, Localizer["vip.MenuUnavailable"]);
+    }
+#else
+    private void OpenVipMenu(CCSPlayerController? player)
     {
         if (player == null) return;
 
@@ -727,7 +737,7 @@ public partial class VipCore : BasePlugin
                             !Users.TryGetValue(GetPlayerSteamId(controller), out var currentUser) || currentUser != user ||
                             !user.FeatureState.TryGetValue(key, out var currentState) || currentState != featureState)
                         {
-                            CreateMenu(controller);
+                            OpenVipMenu(controller);
                             return;
                         }
 
@@ -735,7 +745,7 @@ public partial class VipCore : BasePlugin
 
                         if (result == HookResult.Handled || result == HookResult.Stop)
                         {
-                            CreateMenu(player);
+                            OpenVipMenu(player);
                             return;
                         }
 
@@ -758,7 +768,7 @@ public partial class VipCore : BasePlugin
 
                         if (CoreConfig.ReOpenMenuAfterItemClick && featureType != FeatureType.Selectable)
                         {
-                            CreateMenu(controller);
+                            OpenVipMenu(controller);
                         }
                     }, featureState == FeatureState.NoAccess || ForcedDisabledFeatures.Contains(key));
             }
@@ -766,6 +776,7 @@ public partial class VipCore : BasePlugin
 
         menu.Open(player);
     }
+#endif
 
 
     private string BuildConnectionString()

@@ -1,6 +1,7 @@
 {
   "menu.Title": "[{blue}VIP Menu - {0}{default}]",
   "vip.Prefix": "[{blue} VIP{default} ]",
+  "vip.MenuUnavailable": "Meniul VIP este temporar indisponibil. Încearcă din nou.",
   "vip.WelcomeToTheServer": "Salut, {blue}{0}{default}! Esti un jucator VIP! ",
   "vip.Expires": "{blue}{0}-ul{default} tau expira in {blue}{1}",
   "vip.Expired": "{blue}{0}-ul{default} a expirat.",
