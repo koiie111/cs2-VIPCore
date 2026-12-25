@@ -255,14 +255,17 @@ foreach (var (locale, heading) in new[]
 })
 {
     CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(locale);
+    terrorist.Chat.Clear();
+    counterTerrorist.Chat.Clear();
     roundPlugin.RoundStart(new());
 
     foreach (var player in new[] { terrorist, counterTerrorist })
     {
         var commands = catalog.Where(weapon => weapon.Team != player.Team).Select(weapon => $"!{weapon.Command}");
-        Check(player.Chat.Last() == heading + string.Join(", ", commands), $"{locale} hint for {player.Team}");
+        Check(player.Chat.Single() == "[VIP] " + heading + string.Join(", ", commands), $"{locale} hint for {player.Team}");
+        Check(player.VipMessages.Count == 0, $"{locale} hint bypasses VIP notifications for {player.Team}");
     }
-    Check(excluded.All(player => player.Chat.Count == 0), $"{locale} hint eligibility");
+    Check(excluded.All(player => player.Chat.Count == 0 && player.VipMessages.Count == 0), $"{locale} hint eligibility");
 }
 roundFeature.Stop();
 CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ru");
@@ -383,6 +386,7 @@ namespace CounterStrikeSharp.API.Core {
  public bool IsVip = true, HasFeature = true, FeatureEnabled = true, RejectWeapon;
  public string? LastWeapon;
  public List<string> Chat = new();
+ public List<string> VipMessages = new();
  public IntPtr GiveNamedItem(string name)
  {
      if (RejectWeapon) return IntPtr.Zero;
@@ -443,6 +447,11 @@ namespace VipCoreApi {
  public IVipCoreApi.FeatureState GetPlayerFeatureState(CCSPlayerController p) =>
      p.FeatureEnabled ? IVipCoreApi.FeatureState.Enabled : IVipCoreApi.FeatureState.Disabled;
  public T GetFeatureValue<T>(CCSPlayerController p) => Feature == "Money" ? (T)(object)"10000" : (T)(object)p.FeatureEnabled;
- public string GetTranslatedText(string s,params object[] x)=>s;public void PrintToChat(CCSPlayerController p,string s)=>p.PrintToChat(s);
+ public string GetTranslatedText(string s,params object[] x) => s == "vip.Prefix" ? "[VIP]" : s;
+ public void PrintToChat(CCSPlayerController p,string s)
+ {
+     p.VipMessages.Add(s);
+     p.PrintToChat(s);
+ }
  }
 }
