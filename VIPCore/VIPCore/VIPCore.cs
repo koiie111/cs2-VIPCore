@@ -677,20 +677,20 @@ public partial class VipCore : BasePlugin
             ReplyToCommand(controller, line);
     }
 
+    private void OpenVipMenu(CCSPlayerController? player)
+    {
+        if (player is not { IsValid: true, IsBot: false } || _unloaded) return;
+
 #if FOURILL_VIP
-    private void OpenVipMenu(CCSPlayerController? player)
-    {
-        if (player is not { IsValid: true, IsBot: false }) return;
-
-        // Use the same entry point as FourIll.UI's !vip shortcut, including for non-VIP players.
-        if (FourIll.UI.Contracts.Ui.Host?.Open(player.SteamID, "vipControls") != true)
-            PrintToChat(player, Localizer["vip.MenuUnavailable"]);
-    }
+        // A loaded host can still be running without native screens on this server.
+        if (VipMenuRoute.TryOpen(FourIll.UI.Contracts.Ui.Host, player.SteamID)) return;
+        var viewer = new FourIll.UI.Contracts.Viewer(player.SteamID, player.Slot, 0);
+        if (!Active(viewer, out _, out var user))
+        {
+            PrintToChat(player, Localizer["vip.NoAccess"]);
+            return;
+        }
 #else
-    private void OpenVipMenu(CCSPlayerController? player)
-    {
-        if (player == null) return;
-
         if (!VipApi.IsClientVip(player))
         {
             PrintToChat(player, Localizer["vip.NoAccess"]);
@@ -698,6 +698,7 @@ public partial class VipCore : BasePlugin
         }
 
         if (!Users.TryGetValue(GetPlayerSteamId(player), out var user)) return;
+#endif
 
         var menu = VipApi.CreateMenu(Localizer["menu.Title", user.group]);
         if (Config.Groups.TryGetValue(user.group, out var vipGroup))
@@ -731,6 +732,11 @@ public partial class VipCore : BasePlugin
                         : $" [{value}]"),
                     (controller, _) =>
                     {
+                        if (_unloaded || controller is not { IsValid: true, IsBot: false }) return;
+#if FOURILL_VIP
+                        if (!Active(viewer, out var owner, out var activeUser) || owner.Handle != controller.Handle ||
+                            activeUser != user) return;
+#endif
                         // An open menu can outlive its module, VIP record or displayed toggle state.
                         if (!VipApi.IsClientVip(controller) || !VipApi.PlayerHasFeature(controller, key) ||
                             !Features.TryGetValue(key, out var currentFeature) || currentFeature != feature ||
@@ -741,11 +747,11 @@ public partial class VipCore : BasePlugin
                             return;
                         }
 
-                        var result = VipApi.PlayerUseFeature(player, key, featureState, featureType);
+                        var result = VipApi.PlayerUseFeature(controller, key, featureState, featureType);
 
                         if (result == HookResult.Handled || result == HookResult.Stop)
                         {
-                            OpenVipMenu(player);
+                            OpenVipMenu(controller);
                             return;
                         }
 
@@ -759,7 +765,7 @@ public partial class VipCore : BasePlugin
                                 _ => returnState
                             };
 
-                            VipApi.PrintToChat(player,
+                            VipApi.PrintToChat(controller,
                                 $"{Localizer[key]}: {(returnState == FeatureState.Enabled ? $"{Localizer["chat.Enabled"]}" : $"{Localizer["chat.Disabled"]}")}");
                         }
 
@@ -776,7 +782,6 @@ public partial class VipCore : BasePlugin
 
         menu.Open(player);
     }
-#endif
 
 
     private string BuildConnectionString()
