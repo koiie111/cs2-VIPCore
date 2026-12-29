@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../modules/VIP_MenuFallback/VIP_MenuFallback.csproj" />
+    <ProjectReference Include="../../VipCoreApi/VipCoreApi.csproj" />
+    <Reference Include="FourIll.UI.Contracts" HintPath="$(FourIllContracts)" />
+  </ItemGroup>
+</Project>
