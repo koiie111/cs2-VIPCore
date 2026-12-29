@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="VIP_MenuFallback.RuntimeTests" />
+    <InternalsVisibleTo Include="VIP_MenuRouter.RuntimeTests" />
     <Compile Include="../../VIPCore/VipMenuRoute.cs" Link="VipMenuRoute.cs" />
     <ProjectReference Include="../../VipCoreApi/VipCoreApi.csproj" Private="false" />
     <Reference Include="FourIll.UI.Contracts" HintPath="$(FourIllContracts)" Private="false" />

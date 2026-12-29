@@ -1,67 +1,73 @@
 using System.Reflection;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
-using CounterStrikeSharp.API.Modules.Admin;
+using CounterStrikeSharp.API.Core.Commands;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Menu;
 using FourIll.UI.Contracts;
 using VIPCore;
 using VipCoreApi;
 
-namespace VIP_MenuFallback;
+namespace VIP_MenuRouter;
 
 // Temporary compatibility module for the already loaded integrated core. Replacing
 // that core would orphan the API instances held by the other VIP modules.
-public sealed class MenuFallback : BasePlugin
+public sealed class MenuRouter : BasePlugin
 {
-    public override string ModuleName => "[VIP] Menu Fallback";
+    public override string ModuleName => "[VIP] Menu Router";
     public override string ModuleVersion => "1.0.0";
     private const string Affected = "1.0.0+d66b08eb1d2f43d699f226194a46c2dacd7886a8";
     private readonly PluginCapability<IVipCoreApi> _core = new("vipcore:core");
     private IVipCoreApi? _api;
     private int _opened;
+    private CommandDefinition? _original;
+    private int _requests;
 
     public override void OnAllPluginsLoaded(bool hotReload)
     {
         if (_api != null) return;
         var version = Ui.VipRead?.Method.Module.Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        if (version != Affected || Ui.VipSelect == null || _core.Get() is not { } api) return;
+        if (version != Affected || Ui.VipRead?.Target is not BasePlugin owner ||
+            Ui.VipSelect == null || _core.Get() is not { } api) return;
+        var original = owner.CommandDefinitions.SingleOrDefault(x => x.Name == "css_vip");
+        if (original == null) return;
         _api = api;
-        AddCommandListener("css_vip", Command);
-        AddCommandListener("say", Chat);
-        AddCommandListener("say_team", TeamChat);
+        _original = original;
+        Replace(owner, original, Command);
         AddCommand("css_vip_menu_status", "VIP menu routing (server only)", (player, info) =>
         {
             if (player != null) return;
             var menu = api.CreateMenu("VIP");
             info.ReplyToCommand($"VIP route native={Ui.Host?.HandlesNotices == true} " +
-                $"provider={Ui.VipRead != null && Ui.VipSelect != null} fallback={menu.GetType().Name} opened={_opened}");
+                $"provider={Ui.VipRead != null && Ui.VipSelect != null} fallback={menu.GetType().Name} opened={_opened} requests={_requests}");
         });
     }
 
-    public override void Unload(bool hotReload) => _api = null;
-
-    // CSS tracks listeners by delegate. Use distinct handlers for the two chat channels.
-    private HookResult TeamChat(CCSPlayerController? player, CommandInfo info) => Chat(player, info);
-
-    private HookResult Chat(CCSPlayerController? player, CommandInfo info)
+    // A listener can run after the old callback on direct console commands. Use
+    // CSS's own command dispatcher for both chat and console, including overrides.
+    // Register first so the native command stays alive throughout the swap.
+    internal static void Replace(BasePlugin owner, CommandDefinition old, CommandInfo.CommandCallback next)
     {
-        if (player == null || Ui.Host?.HandlesNotices == true) return HookResult.Continue;
-        var text = info.ArgString.Trim('"', ' ');
-        return IsShortcut(text) ? Command(player, info) : HookResult.Continue;
+        owner.AddCommand(old.Name, old.Description, next);
+        owner.RemoveCommand(old.Name, old.Callback);
     }
 
-    internal static bool IsShortcut(string text) => text.Length == 4 && text[0] is '!' or '/' &&
-        text.AsSpan(1).Equals("vip", StringComparison.OrdinalIgnoreCase);
-
-    private HookResult Command(CCSPlayerController? player, CommandInfo info)
+    public override void Unload(bool hotReload)
     {
-        if (_api == null || player is not { IsValid: true, IsBot: false } ||
-            AdminManager.CommandIsOverriden("css_vip")) return HookResult.Continue;
+        if (_original != null && Ui.VipRead?.Target is BasePlugin owner &&
+            owner.CommandDefinitions.SingleOrDefault(x => x.Name == "css_vip" && x.Callback == Command) is { } current)
+            Replace(owner, current, _original.Callback);
+        _original = null;
+        _api = null;
+    }
+
+    private void Command(CCSPlayerController? player, CommandInfo info)
+    {
+        if (_api == null || player is not { IsValid: true, IsBot: false }) return;
+        _requests++;
         if (!VipMenuRoute.TryOpen(Ui.Host, player.SteamID))
             Open(player, new Viewer(player.SteamID, player.Slot, 0));
-        return HookResult.Stop;
     }
 
     private void Open(CCSPlayerController player, Viewer viewer)

@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../modules/VIP_MenuFallback/VIP_MenuFallback.csproj" />
+    <ProjectReference Include="../../modules/VIP_MenuRouter/VIP_MenuRouter.csproj" />
     <ProjectReference Include="../../VipCoreApi/VipCoreApi.csproj" />
     <Reference Include="FourIll.UI.Contracts" HintPath="$(FourIllContracts)" />
   </ItemGroup>
